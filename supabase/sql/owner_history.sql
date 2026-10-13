@@ -68,6 +68,6 @@ create policy "Просмотр вопросов в билетах" on public.ti
   ));
 
 -- Главные администраторы
-update public.profiles set is_owner = true where email in ('owner@example.com', 'admin@example.com');
+update public.profiles set is_owner = true where email = 'owner@example.com';
 
 select email, role, is_owner from public.profiles where is_owner order by email;
