@@ -4,7 +4,8 @@ import { OMR_LAYOUTS } from '../../lib/omr/layouts.generated';
 import { loadGrayImage } from '../../lib/omr/image';
 import { probeInBackground } from '../../lib/omr/omrClient';
 import type { DigitKnn } from '../../lib/omr/knn';
-import { guessOpen } from '../../lib/omr/model';
+import { variantFromResult } from '../../lib/omr/answers';
+import { guessOpenLive, newLiveDigits } from '../../lib/omr/model';
 import type { Sheet } from '../../lib/omr/process';
 import type { TicketKey } from '../../../supabase/functions/_shared/omrScore';
 import { AUTO_START, autoStep, autoTaken } from './autosnap';
@@ -50,6 +51,9 @@ export function Camera({ layouts, label, count, last, keys, loadDigits, onShot, 
   const [seenLayout, setSeenLayout] = useState<string | null>(null);
   const [view, setView] = useState<LiveView | null>(null);
   const digits = useRef<DigitKnn | null>(null);
+  // Прочитанные клетки открытых ответов: сеть не перечитывает их на каждом кадре (см. guessOpenLive)
+  const liveDigits = useRef(newLiveDigits());
+  const lost = useRef(0);
   const [flash, setFlash] = useState(0);
   const state = useRef(AUTO_START);
   const alive = useRef(true);
@@ -105,6 +109,7 @@ export function Camera({ layouts, label, count, last, keys, loadDigits, onShot, 
     const frame = grab();
     if (!frame) return;
     state.current = autoTaken(state.current);
+    liveDigits.current = newLiveDigits(); // после снимка обычно кладут следующий лист
     setFlash((n) => n + 1);
     setReading((n) => n + 1);
     try {
@@ -133,9 +138,14 @@ export function Camera({ layouts, label, count, last, keys, loadDigits, onShot, 
           setSeen(!!p);
           if (p) {
             setSeenLayout(p.layout);
-            const result = liveMarks(p.res, OMR_LAYOUTS[p.layout], cb.current.keys, p.res.open.map((o) => guessOpen(digits.current, o)));
+            lost.current = 0;
+            const hints = guessOpenLive(liveDigits.current, `${p.layout}:${variantFromResult(p.res)}`, digits.current, p.res.open);
+            const result = liveMarks(p.res, OMR_LAYOUTS[p.layout], cb.current.keys, hints);
             setView({ result, toPhoto: p.res.toPhoto, w: c.width, h: c.height, stale: false });
-          } else setView((v) => (v && !v.stale ? { ...v, stale: true } : null)); // один пропущенный кадр — бледнее, второй — убрать
+          } else {
+            if (++lost.current >= 2) liveDigits.current = newLiveDigits(); // бланк ушёл из кадра — память клеток больше не нужна
+            setView((v) => (v && !v.stale ? { ...v, stale: true } : null)); // один пропущенный кадр — бледнее, второй — убрать
+          }
           if (auto) {
             const r = autoStep(state.current, p?.corners ?? null, Math.max(c.width, c.height));
             state.current = r.state;
