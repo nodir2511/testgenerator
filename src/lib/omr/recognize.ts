@@ -216,8 +216,39 @@ const UNSURE_LO = 0.18;
  * На 315 реальных бланках такие ряды встречались только с бледной ручкой или карандашом и были ответом ученика.
  */
 const FAINT_ON = 0.15, FAINT_CLEAN = 0.05;
+/**
+ * Ровная серая заливка (карандаш, бледная копия бланка): кружок темнее бумаги всего на 15–35 %, и двоичный порог видит
+ * из него обрывки или ничего. В ряду, где по порогу отметки нет, сравниваем яркость кружков с бумагой вокруг: отмеченный
+ * — не светлее GRAY_ON и темнее всех остальных хотя бы на GRAY_GAP. На 343 бланках прежних снимков пустые кружки
+ * 0,92–1,0 от бумаги, а правило ни разу не сработало; на двух серых бланках таджикского отмеченные 0,64–0,85.
+ */
+const GRAY_ON = 0.88, GRAY_GAP = 0.08;
 
 type At = (x: number, y: number) => number;
+/** Яркость снимка в точке бланка (мм); -1 — за краем кадра */
+type Gray = (x: number, y: number) => number;
+
+/** Яркость кружка относительно бумаги вокруг: средняя в середине кружка / светлая (80-й процентиль) в кольце снаружи */
+function grayRel(g: Gray, cx: number, cy: number, R: number): number {
+  let s = 0, n = 0;
+  const r = R * 0.62;
+  for (let dy = -r; dy <= r; dy += 0.25) for (let dx = -r; dx <= r; dx += 0.25) {
+    if (dx * dx + dy * dy > r * r) continue;
+    const v = g(cx + dx, cy + dy);
+    if (v >= 0) { s += v; n++; }
+  }
+  const ring: number[] = [];
+  const r0 = R + 0.6, r1 = R + 1.6;
+  for (let dy = -r1; dy <= r1; dy += 0.3) for (let dx = -r1; dx <= r1; dx += 0.3) {
+    const q = dx * dx + dy * dy;
+    if (q < r0 * r0 || q > r1 * r1) continue;
+    const v = g(cx + dx, cy + dy);
+    if (v >= 0) ring.push(v);
+  }
+  if (!n || !ring.length) return 1;
+  ring.sort((a, b) => a - b);
+  return s / n / Math.max(1, ring[Math.floor(ring.length * 0.8)]);
+}
 
 function sampler(bin: Uint8Array, w: number, h: number, H: H3): At {
   return (x, y) => {
@@ -318,7 +349,7 @@ function ringsFar(at: At, layout: OmrLayout): number {
 /** На 27 фото бланка taj у настоящей четвёрки меток ringsFar 0,94–0,96, у четвёрки с меткой нижнего листа — до 0,79 */
 const RINGS_FAR_MIN = 0.87;
 
-function pickOne(options: OmrCircle[], at: At, far: boolean): Picked {
+function pickOne(options: OmrCircle[], at: At, far: boolean, g?: Gray): Picked {
   const { dx, dy } = far ? rowOffset(options, at) : refineRowOffset(options, at);
   const fills = options.map((o) => discFill(at, o.x + dx, o.y + dy, o.d / 2 * 0.62));
   const on: number[] = [];
@@ -328,6 +359,12 @@ function pickOne(options: OmrCircle[], at: At, far: boolean): Picked {
     // Бледная штриховка карандашом: ни один кружок не дотянул до порога, но закрашен ровно один, а остальные чисты
     const top = fills.indexOf(Math.max(...fills));
     if (fills[top] >= FAINT_ON && fills.every((f, i) => i === top || f <= FAINT_CLEAN)) return { answer: options[top].value, unsure: true, fills };
+    // Серая заливка: по яркости один кружок заметно темнее остальных. Только у надёжно найденного бланка
+    if (far && g) {
+      const rel = options.map((o) => grayRel(g, o.x + dx, o.y + dy, o.d / 2));
+      const best = rel.indexOf(Math.min(...rel));
+      if (rel[best] <= GRAY_ON && rel.every((v, i) => i === best || v - rel[best] >= GRAY_GAP)) return { answer: options[best].value, unsure: true, fills };
+    }
     return { answer: null, unsure, fills };
   }
   if (on.length > 1) return { answer: 'multi', unsure: true, fills, candidates: on.map((i) => options[i].value) };
@@ -939,6 +976,11 @@ export function omrRead(img: GrayImage, layout: OmrLayout, opts: OmrOptions = {}
   // Средняя оценка кружков низкая: либо лист сильно изогнут (с дальним поиском кольца ряда находятся все), либо одна из
   // меток чужая (нижний лист стопки) — тогда ряды не сходятся и с дальним поиском, и ответы читались бы со сдвигом
   const codeOk = best.mism === 0 && best.fit >= RING_MIN && ringsOk(at, layout, best.avg);
+  const gray: Gray = (x, y) => {
+    const [u, v] = applyH(best.H, x, y);
+    const ix = Math.round(u), iy = Math.round(v);
+    return ix < 0 || iy < 0 || ix >= w || iy >= h ? -1 : img.data[iy * w + ix];
+  };
   let soft: At | null = null;
   const atSoft = () => (soft ??= sampler(adaptiveBinary(img, Math.max(31, Math.round(w / 8) | 1), OPEN_SOFT_K), w, h, best.H));
   return {
@@ -948,9 +990,9 @@ export function omrRead(img: GrayImage, layout: OmrLayout, opts: OmrOptions = {}
     quality: { pxPerMm, skew, ring: best.fit },
     rotation: best.rot * 90,
     toPhoto: best.H,
-    variant: pickOne(read.variant, at, codeOk),
-    tests: read.tests.map((t) => ({ q: t.q, ...pickOne(t.options, at, codeOk) })),
-    matching: read.matching.map((m) => ({ q: m.q, rows: m.rows.map((r) => ({ row: r.row, ...pickOne(r.options, at, codeOk) })) })),
+    variant: pickOne(read.variant, at, codeOk, gray),
+    tests: read.tests.map((t) => ({ q: t.q, ...pickOne(t.options, at, codeOk, gray) })),
+    matching: read.matching.map((m) => ({ q: m.q, rows: m.rows.map((r) => ({ row: r.row, ...pickOne(r.options, at, codeOk, gray) })) })),
     open: layout.open.map((o) => {
       const { dx, dy } = fitOpenFrame(at, o.boxes);
       return {

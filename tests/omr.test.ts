@@ -142,6 +142,23 @@ describe('распознавание бланка по снимку', () => {
     });
   }
 
+  // Реальный бланк таджикского: кружки закрашены ровно и серо (темнее бумаги всего на 15–35 %). Двоичный порог видел из
+  // них малую часть, и больше половины ответов читались пустыми. Пустые кружки по яркости 0,92–1,0 от бумаги, отмеченные
+  // 0,64–0,85: в ряду без отметки по порогу ответом с сомнением берётся кружок, заметно темнее остальных.
+  for (const deg of [0, 3, 180 - 4]) {
+    it(`ровная серая заливка читается как ответ с сомнением (снимок под ${deg}°)`, () => {
+      const layout = OMR_LAYOUTS.taj;
+      const { img, truth } = render(layout, 81, deg, { shade: 200 });
+      const res = omrRead(img, layout);
+      expect(res.ok && res.codeOk).toBe(true);
+      if (!res.ok) return;
+      expect(res.variant.answer).toBe(truth.variant);
+      expect(res.tests.map((t) => t.answer)).toEqual(truth.tests);
+      expect(res.matching.map((m) => m.rows.map((r) => (r.answer === null ? null : Number(r.answer))))).toEqual(truth.matching);
+      for (const t of res.tests) if (t.answer !== null && Math.max(...t.fills) < 0.4) expect(t.unsure).toBe(true);
+    });
+  }
+
   // Реальный бланк таджикского: «1» написана тонко и вплотную к левой линии клетки. Очистка рамки принимала такой
   // штрих за остаток линии (высокий, в краевой полосе окна) и стирала — клетка выглядела пустой.
   for (const deg of [0, 3, 180 - 4]) {
