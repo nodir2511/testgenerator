@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { AUTO_START, autoStep, autoTaken, fingerprint, sameSheet, type AutoState, type Corners } from '../src/tg/check/autosnap';
+import { AUTO_START, OTHER_MARKS, autoStep, autoTaken, fingerprint, otherSheet, sameSheet, type AutoState, type Corners } from '../src/tg/check/autosnap';
 import { CLOUD_PREFIX, decodeKey, encodeKey, loadCloudKeys, mergeKeys, removeCloudKey, saveCloudKey } from '../src/tg/check/keySync';
 import type { CustomKey } from '../src/tg/check/CustomKeys';
 import { createOmrClient } from '../src/lib/omr/omrClient';
@@ -15,6 +15,11 @@ const run = (steps: Array<Corners | null>, from: AutoState = AUTO_START) => {
   for (const c of steps) { const r = autoStep(s, c, 900); s = r.state; snaps.push(r.snap); }
   return { s, snaps };
 };
+
+const read = (seed: number, deg: number) => omrRead(render(OMR_LAYOUTS.chem, seed, deg).img, OMR_LAYOUTS.chem) as Ok;
+const a = read(31, 2);
+/** Копия листа, в которой у первых k тестов ответ заменён на другой */
+const flip = (r: Ok, k: number): Ok => ({ ...r, tests: r.tests.map((t, i) => (i < k ? { ...t, answer: t.answer === 'A' ? 'B' : 'A' } : t)) });
 
 describe('автоснимок', () => {
   it('снимает, когда бланк дважды подряд на месте, и только один раз', () => {
@@ -33,12 +38,25 @@ describe('автоснимок', () => {
     expect(run([sheet(), sheet(), sheet()], autoTaken(s)).snaps).toEqual([false, false, false]);
   });
   it('тот же лист узнаётся по ответам, другой — нет', () => {
-    const read = (seed: number, deg: number) => omrRead(render(OMR_LAYOUTS.chem, seed, deg).img, OMR_LAYOUTS.chem) as Ok;
-    const a = read(31, 2), b = read(31, -4), c = read(32, 2);
+    const b = read(31, -4), c = read(32, 2);
     expect(fingerprint(a)).toBe(fingerprint(b));
     expect(sameSheet(a, b)).toBe(true);
     expect(sameSheet(a, c)).toBe(false);
     expect(sameSheet(undefined, a)).toBe(false);
+  });
+  it('другой лист: тот же лист под другим углом — нет, чужая работа — да', () => {
+    expect(otherSheet(a, read(31, -4))).toBe(false);
+    expect(otherSheet(a, read(32, 2))).toBe(true);
+  });
+  it('другой лист: расхождение пробы в 1–2 отметках — тот же лист', () => {
+    expect(otherSheet(a, flip(a, 0))).toBe(false);
+    expect(otherSheet(a, flip(a, 2))).toBe(false);
+    expect(otherSheet(a, flip(a, OTHER_MARKS))).toBe(true);
+  });
+  it('другой лист: другой вариант — сразу, непрочитанный вариант пробы — нет', () => {
+    const v = (x: Ok['variant']['answer']) => ({ ...a, variant: { ...a.variant, answer: x } });
+    expect(otherSheet(v(1), v(2))).toBe(true);
+    expect(otherSheet(v(1), v(null))).toBe(false);
   });
 });
 

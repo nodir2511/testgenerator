@@ -1,7 +1,8 @@
 // Только браузер: файл фото → серое изображение для распознавания.
 import type { GrayImage } from './types';
 
-const MAX_SIDE = 1800;
+/** Длинная сторона, до которой уменьшается фото перед чтением */
+export const MAX_SIDE = 1800;
 
 export async function loadGrayImage(file: Blob | HTMLCanvasElement, maxSide = MAX_SIDE): Promise<GrayImage & { data: Uint8Array }> {
   // imageOrientation учитывает поворот из EXIF — снимки с телефона не лежат на боку

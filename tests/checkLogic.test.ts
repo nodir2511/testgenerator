@@ -4,7 +4,7 @@ import { omrRead } from '../src/lib/omr/recognize';
 import { BLANKS, scoreAnswers } from '../supabase/functions/_shared/omrScore';
 import {
   answersOfKey, compText, count, dayLabel, doubtRows, emptyAnswers, filterChecks, groupByDay, missingCount, nextReady, parseDetails,
-  parseLastSource, percent, plural, questionNumbers, queueNote, queueStatus, setMatch, setOpen, setTest, tone, wrongList, type Ok, type SavedCheck,
+  parseLastSource, percent, plural, questionNumbers, queueName, queueNote, queueStatus, setMatch, setOpen, setTest, tone, wrongList, type Ok, type SavedCheck,
 } from '../src/tg/check/logic';
 import { render } from './omrRender';
 
@@ -93,6 +93,10 @@ describe('сомнения и стопка', () => {
     expect(queueNote({ res: far })).toMatch(/ненадёжно/);
     expect(queueStatus({ error: 'Не видно метки' })).toBe('error');
     expect(queueNote({ error: 'Не видно метки' })).toBe('Не видно метки');
+    expect(queueName(6)).toBe('№ 6'); // тот же номер учитель видит в камере и в итоге съёмки
+    // Лист читается чисто, но в стопку попал не просто так (повтор, сбой сохранения) — причина видна в списке
+    expect(queueStatus({ res, why: 'такой же лист уже сохранён (№ 1)' })).toBe('warn');
+    expect(queueNote({ res, why: 'такой же лист уже сохранён (№ 1)' })).toMatch(/^Вариант \d, такой же лист уже сохранён \(№ 1\)$/);
     expect(queueStatus({ res: { ...res, more: true } })).toBe('warn');
     expect(queueNote({ res: { ...res, more: true } })).toMatch(/^Вариант \d, на фото несколько бланков, прочитан один$/);
     const noVar: Ok = { ...res, variant: { ...res.variant, answer: null } };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { OMR_LAYOUTS } from '../src/lib/omr/layouts.generated';
 import { cropSheet, matchRect, openRect, rectifyStrip, sheetCorners, testRect, variantRect } from '../src/lib/omr/rectify';
-import { processGray, probeGray } from '../src/lib/omr/process';
+import { processGray, probeGray, type ProbeOut } from '../src/lib/omr/process';
 import { omrRead } from '../src/lib/omr/recognize';
 import type { GrayImage } from '../src/lib/omr/types';
 import { render } from './omrRender';
@@ -91,13 +91,13 @@ describe('фрагменты снимка', () => {
 describe('проба кадра для автоснимка', () => {
   it('видит бланк и его углы', () => {
     const { img } = render(OMR_LAYOUTS.chem, 8, 3);
-    const c = probeGray(img, ['chem', 'phys'])!.corners;
+    const c = (probeGray(img, ['chem', 'phys']) as ProbeOut).corners;
     expect(c).toHaveLength(4);
     const r = omrRead(img, OMR_LAYOUTS.chem);
     if (r.ok) expect(c).toEqual(sheetCorners(r.toPhoto, OMR_LAYOUTS.chem));
   });
-  it('чужой бланк и пустой стол — null', () => {
-    expect(probeGray(render(OMR_LAYOUTS.bio, 8, 3).img, ['chem', 'phys'])).toBeNull();
-    expect(probeGray({ w: 400, h: 300, data: new Uint8Array(120000).fill(180) }, ['chem'])).toBeNull();
+  it('чужой бланк и пустой стол — углов нет', () => {
+    expect('corners' in probeGray(render(OMR_LAYOUTS.bio, 8, 3).img, ['chem', 'phys'])).toBe(false);
+    expect(probeGray({ w: 400, h: 300, data: new Uint8Array(120000).fill(180) }, ['chem'])).toEqual({ miss: '' });
   });
 });

@@ -5,7 +5,7 @@ import { PIX, boxToPix, digitTo28, drawGlyph, pixFromBase64, pixToBase64, synthe
 import { DigitKnn, bootstrapKnn } from '../src/lib/omr/knn';
 import { readFileSync } from 'node:fs';
 import { predictDigitNnCell, predictDigitNnPix } from '../src/lib/omr/digitNn';
-import { guessOpen, guessOpenLive, newLiveDigits } from '../src/lib/omr/model';
+import { guessOpen } from '../src/lib/omr/model';
 import { render } from './omrRender';
 
 describe('цифры из клеток', () => {
@@ -81,50 +81,6 @@ describe('цифры из клеток', () => {
     const hint = guessOpen(null, openMock);
     expect(hint).not.toBeNull();
     expect(hint?.text).toBe('5');
-  });
-
-  describe('память клеток живой камеры (guessOpenLive)', () => {
-    const cell = (ch: string) => ({ ink: 0.1, hasDigit: true, heightMm: 3.2, widthMm: 2.1, cols: 28, rows: 34, bitmap: drawGlyph(ch, () => 0.5).bitmap });
-    const empty = () => ({ ...cell('1'), hasDigit: false });
-    // три открытых вопроса по четыре клетки: 12 цифр
-    const sheet = (text = '152037415203') => [0, 1, 2].map((q) => ({ q: q + 1, boxes: [...text.slice(q * 4, q * 4 + 4)].map(cell) }));
-
-    it('за кадр читается не больше лимита клеток; вопрос без всех клеток подсказки не получает', () => {
-      const memo = newLiveDigits();
-      const first = guessOpenLive(memo, 'bio:1', null, sheet(), 8);
-      expect(memo.cells.size).toBe(8);
-      expect(first.map((h) => h?.text ?? null)).toEqual(['1520', '3741', null]);
-      const second = guessOpenLive(memo, 'bio:1', null, sheet(), 8);
-      expect(memo.cells.size).toBe(12);
-      expect(second.map((h) => h?.text)).toEqual(['1520', '3741', '5203']);
-      // вторым кадром дочитаны 4 новые клетки, остальные 4 места — перечитаны читанные раньше
-      expect([...memo.cells.values()].filter((c) => c.turn === 2)).toHaveLength(8);
-      // целиком подсказки те же, что у чтения без памяти
-      expect(second).toEqual(sheet().map((o) => guessOpen(null, o)));
-    });
-
-    it('лист того же варианта сменили, не убирая из кадра: подсказка исправляется за пару кадров', () => {
-      const memo = newLiveDigits();
-      for (let k = 0; k < 2; k++) guessOpenLive(memo, 'bio:1', null, sheet(), 8);
-      const other = sheet('777777777777');
-      let hints = guessOpenLive(memo, 'bio:1', null, other, 8);
-      for (let k = 0; k < 3 && hints.some((h) => h?.text !== '7777'); k++) hints = guessOpenLive(memo, 'bio:1', null, other, 8);
-      expect(hints.map((h) => h?.text)).toEqual(['7777', '7777', '7777']);
-    });
-
-    it('сменился бланк или вариант — память очищается; опустевшая клетка забывается', () => {
-      const memo = newLiveDigits();
-      for (let k = 0; k < 2; k++) guessOpenLive(memo, 'bio:1', null, sheet(), 8);
-      const other = guessOpenLive(memo, 'bio:2', null, sheet('777777777777'), 8);
-      expect(memo.cells.size).toBe(8);
-      expect(other.map((h) => h?.text ?? null)).toEqual(['7777', '7777', null]);
-
-      const short = sheet('777777777777');
-      short[0].boxes[3] = empty();
-      for (let k = 0; k < 2; k++) guessOpenLive(memo, 'bio:2', null, short, 8);
-      expect(memo.cells.has('0:3')).toBe(false);
-      expect(guessOpenLive(memo, 'bio:2', null, short, 8)[0]?.text).toBe('777');
-    });
   });
 
   it('собранные примеры перевешивают: цифра в непривычном стиле узнаётся после добавления', () => {

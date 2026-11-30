@@ -5,6 +5,7 @@ import { answersFromResult, keyFromAnswers, qualityWarnings, variantFromResult }
 import { collectEnabled, collectSamples, guessOpen, loadDigitModel, type OpenHint } from '../../lib/omr/model';
 import { VARIANTS, WHY, count, doubtRows, missingCount, percent, setMatch, setOpen, setTest, tone, LETTERS, DIGITS, type CellId, type DoubtRow, type Ok } from './logic';
 import type { Api } from './Results';
+import { savePayload } from './session';
 import { openCells, type CustomKey } from './CustomKeys';
 import { Crop, SheetPhoto } from './pictures';
 import type { Sheet } from '../../lib/omr/process';
@@ -125,7 +126,8 @@ function OpenAnswers({ res, sheet, answers, setAnswers, hints }: { res: Ok; shee
   );
 }
 
-export interface Saved { id: string; student: string; score: number; max: number; ticket: number; createdAt: string }
+/** n — номер снимка в съёмке, print — отпечаток листа (autosnap.fingerprint): по нему ищется повтор */
+export interface Saved { id: string; student: string; score: number; max: number; ticket: number; createdAt: string; n?: number; print?: string }
 
 /** Правки учителя по одному снимку: не теряются при выходе из разбора и при отмене сохранения */
 export interface Draft { answers: Answers; variant: string; student: string; done: Set<CellId> }
@@ -154,10 +156,7 @@ export function Review({ api, src, res, sheet, title, left, draft, onDraft, onDo
     busy.current = true;
     setSaving(true);
     try {
-      const r = await api<{ id: string }>('check_save', {
-        batchId: src.batchId, ticketNumber: Number(variant), comp: src.comp, layout: src.layouts[0], student,
-        answers, ...(src.kind === 'custom' ? { key } : {}),
-      });
+      const r = await api<{ id: string }>('check_save', savePayload(src, src.layouts[0], Number(variant), answers, student));
       if (collectEnabled()) {
         const samples = collectSamples(res.open, answers.open, hints);
         if (samples.length) void api('digits_save', { samples, layout: src.layouts[0] }).catch(() => { /* сбор не мешает работе */ });
