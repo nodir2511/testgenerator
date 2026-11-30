@@ -29,7 +29,8 @@ export interface Picked {
 }
 
 /** gray — серая вырезка всей клетки с полем 0,5 мм (CELL_W×CELL_H, как на фото): по ней сеть читает цифру; есть только у клеток с цифрой */
-export interface OpenBox { ink: number; hasDigit: boolean; heightMm: number; widthMm: number; cols: number; rows: number; bitmap: Uint8Array; gray?: Uint8Array }
+/** extra — в клетке или под ней лишний знак (точка, запятая): ответ проверяет учитель */
+export interface OpenBox { ink: number; hasDigit: boolean; heightMm: number; widthMm: number; cols: number; rows: number; bitmap: Uint8Array; gray?: Uint8Array; extra?: boolean }
 
 export type OmrFail = 'markers' | 'shape' | 'homography';
 

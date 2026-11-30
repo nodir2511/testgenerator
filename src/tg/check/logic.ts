@@ -103,20 +103,22 @@ export function doubtRows(res: Ok, withEmpty: boolean): DoubtRow[] {
 }
 
 // ---------- стопка снимков ----------
-export interface QItem<T = unknown> { id: number; name: string; res?: Ok; error?: string; debug?: string; sheet?: T }
+/** n — номер снимка в съёмке: тот же, что учитель видел в камере; why — почему чисто прочитанный лист не сохранён сам (повтор, сбой сохранения) */
+export interface QItem<T = unknown> { id: number; name: string; n?: number; why?: string; res?: Ok; error?: string; debug?: string; sheet?: T }
 export type QStatus = 'ok' | 'warn' | 'error';
 
-export function queueStatus(i: Pick<QItem, 'res' | 'error'>): QStatus {
+export function queueStatus(i: Pick<QItem, 'res' | 'error' | 'why'>): QStatus {
   if (!i.res) return 'error';
-  return qualityWarnings(i.res).length ? 'warn' : 'ok';
+  return i.why || qualityWarnings(i.res).length ? 'warn' : 'ok';
 }
 
 /** Что сказать о снимке в стопке одной строкой */
-export function queueNote(i: Pick<QItem, 'res' | 'error'>): string {
+export function queueNote(i: Pick<QItem, 'res' | 'error' | 'why'>): string {
   if (!i.res) return i.error || 'Не прочитан';
   const v = typeof i.res.variant.answer === 'number' ? `Вариант ${i.res.variant.answer}` : 'Вариант не отмечен';
   if (i.res.more) return `${v}, на фото несколько бланков, прочитан один`;
   if (qualityWarnings(i.res).length) return `${v}, снимок читается ненадёжно`;
+  if (i.why) return `${v}, ${i.why}`;
   const n = doubtRows(i.res, false).length;
   return n ? `${v}, проверить ${count(n, 'ответ', 'ответа', 'ответов')}` : `${v}, всё читается`;
 }
@@ -129,7 +131,7 @@ export function nextReady<T>(queue: Array<QItem<T>>, afterId: number): QItem<T> 
 }
 
 /** Имя в стопке: у снимков с телефона имя файла ничего не говорит, поэтому просто «Бланк N» */
-export const queueName = (n: number) => `Бланк ${n}`;
+export const queueName = (n: number) => `№ ${n}`;
 
 // ---------- результаты ----------
 export interface SavedCheck { id: string; created_at: string; student: string; ticket_number: number | null; score: number; max_score: number }

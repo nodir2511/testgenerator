@@ -25,8 +25,10 @@ export function processGray(img: GrayImage, layouts: string[]): ProcessOut {
 }
 
 export interface ProbeOut { corners: Array<[number, number]>; layout: string; res: Extract<OmrResult, { ok: true }> }
-/** Есть ли в кадре камеры нужный бланк: углы на кадре и прочитанное (для кружочков поверх камеры) или null */
-export function probeGray(img: GrayImage, layouts: string[]): ProbeOut | null {
+/** Бланка в кадре нет. miss — какой угол не виден (missingHint распознавателя, он считается и так) либо пустая строка */
+export interface ProbeMiss { miss: string }
+/** Есть ли в кадре камеры нужный бланк: углы на кадре и прочитанное (по нему видно, сменили ли лист) или причина, почему бланка нет */
+export function probeGray(img: GrayImage, layouts: string[]): ProbeOut | ProbeMiss {
   const { res, layout } = omrReadAny(img, pick(layouts));
-  return res.ok && res.codeOk ? { corners: sheetCorners(res.toPhoto, layout), layout: layout.id, res } : null;
+  return res.ok && res.codeOk ? { corners: sheetCorners(res.toPhoto, layout), layout: layout.id, res } : { miss: res.missingHint ?? '' };
 }

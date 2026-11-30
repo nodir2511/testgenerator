@@ -175,6 +175,31 @@ describe('распознавание бланка по снимку', () => {
     });
   }
 
+  // Реальный бланк химии: ответ «11,2» — запятая внизу клетки рядом с цифрой. Клетки читаются по одной, и запятая
+  // пропадала: засчитывалось «112». Мелкий тёмный знак отдельно от цифр отмечает клетку, ответ решает учитель.
+  for (const deg of [0, 3, 180 - 4]) {
+    it(`запятая в клетке открытого ответа отмечается (снимок под ${deg}°)`, () => {
+      const layout = OMR_LAYOUTS.taj;
+      const seed = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14].find((s) => render(layout, s, deg).truth.open[0] === 1)!;
+      const b = layout.open[0].boxes[1]; // «1,2»: запятая в начале второй клетки
+      const { img, truth } = render(layout, seed, deg, { draw: (stroke) => stroke(b.x + 1.9, b.y + b.h - 1.8, b.x + 1.6, b.y + b.h - 0.8, 0.55) });
+      const res = omrRead(img, layout);
+      expect(res.ok && res.codeOk).toBe(true);
+      if (!res.ok) return;
+      expect(res.open[0].boxes.map((x) => !!x.extra)).toEqual(layout.open[0].boxes.map((_, i) => i === 1));
+      expect(res.open[0].boxes.filter((x) => x.hasDigit).length).toBe(truth.open[0]);
+      expect(res.open.slice(1).some((o) => o.boxes.some((x) => x.extra))).toBe(false);
+    });
+  }
+
+  it('рукописные цифры без лишних знаков не отмечаются', () => {
+    for (const layout of [OMR_LAYOUTS.taj, OMR_LAYOUTS.chemphys]) for (const seed of [1, 2, 3, 4]) {
+      const res = omrRead(render(layout, seed, 2, { glyphs: true }).img, layout);
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.open.flatMap((o) => o.boxes).filter((x) => x.extra).length).toBe(0);
+    }
+  });
+
   // Реальный бланк: цифра написана бледным карандашом (темнее бумаги всего на четверть). Строгая бинаризация её не видела,
   // и клетка считалась пустой. Пустая клетка перечитывается с мягким порогом.
   for (const deg of [0, 3, 180 - 4]) {

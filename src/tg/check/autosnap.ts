@@ -47,3 +47,17 @@ export function fingerprint(r: Ok): string {
   ]);
 }
 export const sameSheet = (a: Ok | undefined, b: Ok | undefined): boolean => !!a && !!b && fingerprint(a) === fingerprint(b);
+
+/** Столько ответов должно отличаться, чтобы проба кадра считалась другим листом: проба читает уменьшенный кадр и в 1–2 отметках расходится со снимком */
+export const OTHER_MARKS = 3;
+
+/** В кадре уже не тот лист, что на снимке: другой вариант или заметно другие ответы (клетки открытых ответов не сравниваются) */
+export function otherSheet(shot: Ok, probe: Ok): boolean {
+  const va = shot.variant.answer, vb = probe.variant.answer;
+  if (typeof va === 'number' && typeof vb === 'number' && va !== vb) return true;
+  const marks = (r: Ok) => [...r.tests.map((t) => t.answer), ...r.matching.flatMap((m) => m.rows.map((x) => x.answer))];
+  const a = marks(shot), b = marks(probe);
+  let diff = Math.abs(a.length - b.length);
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) diff++;
+  return diff >= OTHER_MARKS;
+}

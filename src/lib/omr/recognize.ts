@@ -434,6 +434,148 @@ export function cellGray(img: GrayImage, H: H3, b: { x: number; y: number; w: nu
   return out;
 }
 
+/**
+ * Лишние знаки в строке клеток открытого ответа: точка, запятая, минус — мелкое тёмное пятно в нижней половине клеток
+ * отдельно от цифр (на реальных бланках «11,2» и «1,4»). Сеть цифр смотрит клетки по одной и запятую пропускает, поэтому
+ * ответ с таким знаком отдаётся учителю. Линии рамки уточняются по снимку и вырезаются полосой EX_BAND; цифра,
+ * разрезанная линией, склеивается обратно. Не считаются: обрывки бледной цифры (вплотную к ней) и бледный карандаш
+ * (светлее EX_DARK от бумаги). Возвращает номера клеток со знаком. На 696 открытых ответах прежних снимков: 7 настоящих
+ * точек после числа найдены, ложных нет (без порога EX_DARK_MID было 5 — обрывки цифр перед другой цифрой).
+ */
+const EX_STEP = 0.15, EX_BAND = 0.45, EX_LINK = 2, EX_MIN_A = 7, EX_MIN_S = 0.4, EX_MAX_W = 1.8, EX_MAX_H = 2.2;
+const EX_DIGIT_H = 2.4, EX_LOWER = 0.45, EX_APART = 0.45, EX_DARK = 0.6, EX_DARK_MID = 0.5;
+export function openExtras(at: At, gray: Gray, boxes: Array<{ x: number; y: number; w: number; h: number }>): Set<number> {
+  const step = EX_STEP, band = EX_BAND, last = boxes[boxes.length - 1];
+  const X0 = boxes[0].x - 0.6, X1 = last.x + last.w + 0.6, Y0 = boxes[0].y - 1.8, Y1 = boxes[0].y + boxes[0].h + 1.8;
+  const cols = Math.ceil((X1 - X0) / step), rows = Math.ceil((Y1 - Y0) / step), N = cols * rows;
+  // линия рамки на снимке: сдвиг до ±0,6 мм, при котором на ней больше всего тёмного
+  const fit = (pos: number, along: (t: number, p: number) => number, from: number, to: number) => {
+    let best = pos, bs = -1;
+    for (let d = -0.6; d <= 0.6001; d += 0.15) {
+      let n = 0;
+      for (let t = from; t <= to; t += 0.3) if (along(t, pos + d) > 0) n++;
+      if (n > bs) { bs = n; best = pos + d; }
+    }
+    return best;
+  };
+  const XA = boxes[0].x, XB = last.x + last.w;
+  const hl = [boxes[0].y, boxes[0].y + boxes[0].h].map((y) => fit(y, (t, p) => at(t, p), XA + 0.5, XB - 0.5));
+  const vl = [...boxes.map((b) => b.x), XB].map((x) => fit(x, (t, p) => at(p, t), hl[0] + 0.5, hl[1] - 0.5));
+  const ink = new Uint8Array(N), mask = new Uint8Array(N), gv = new Float32Array(N);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const x = X0 + c * step, y = Y0 + r * step, i = r * cols + c;
+    const onLine = (hl.some((l) => Math.abs(y - l) <= band) && x >= X0 + 0.3 && x <= X1 - 0.3)
+      || (y >= hl[0] - band && y <= hl[1] + band && vl.some((l) => Math.abs(x - l) <= band));
+    mask[i] = onLine ? 1 : 0;
+    if (!onLine && at(x, y) > 0) { ink[i] = 1; gv[i] = gray(x, y); }
+  }
+  const all: number[] = [];
+  for (let r = 0; r < rows; r += 2) for (let c = 0; c < cols; c += 2) { const v = gray(X0 + c * step, Y0 + r * step); if (v >= 0) all.push(v); }
+  all.sort((a, b) => a - b);
+  const paper = all.length ? all[Math.floor(all.length * 0.8)] : 255;
+  // связные пятна; соседство до EX_LINK шагов, чтобы тонкий штрих с разрывами остался одним пятном
+  const lab = new Int32Array(N).fill(-1);
+  let n = 0;
+  const st: number[] = [];
+  for (let i = 0; i < N; i++) {
+    if (!ink[i] || lab[i] >= 0) continue;
+    lab[i] = n; st.push(i);
+    while (st.length) {
+      const p = st.pop()!, x = p % cols, y = (p / cols) | 0;
+      for (let dy = -EX_LINK; dy <= EX_LINK; dy++) for (let dx = -EX_LINK; dx <= EX_LINK; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+        const q = ny * cols + nx;
+        if (ink[q] && lab[q] < 0) { lab[q] = n; st.push(q); }
+      }
+    }
+    n++;
+  }
+  const par = Array.from({ length: n }, (_, i) => i);
+  const find = (a: number): number => (par[a] === a ? a : (par[a] = find(par[a])));
+  const join = (a: number, b: number) => { par[find(a)] = find(b); };
+  // штрих, разрезанный линией: по обе стороны её полосы на той же вертикали (горизонтали) есть чернила
+  const maxRun = Math.ceil((2 * band) / step) + 2;
+  const runs = (len: number, cnt: number, idx: (k: number, j: number) => number) => {
+    for (let k = 0; k < cnt; k++) {
+      let prev = -1, gap = 0;
+      for (let j = 0; j < len; j++) {
+        const i = idx(k, j);
+        if (ink[i]) { if (prev >= 0 && gap > 0 && gap <= maxRun) join(lab[prev], lab[i]); prev = i; gap = 0; }
+        else if (mask[i] && prev >= 0) gap++;
+        else { prev = -1; gap = 0; }
+      }
+    }
+  };
+  runs(rows, cols, (c, r) => r * cols + c);
+  runs(cols, rows, (r, c) => r * cols + c);
+  // и наискось: края кусков у линии ближе 2·band + 0,3 мм, а между ними только линия или чернила
+  const edge = new Map<number, number[]>();
+  for (let i = 0; i < N; i++) {
+    if (!ink[i]) continue;
+    const x = i % cols, y = (i / cols) | 0;
+    let m = false;
+    for (let dy = -1; dy <= 1 && !m; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const nx = x + dx, ny = y + dy;
+      if (nx >= 0 && ny >= 0 && nx < cols && ny < rows && mask[ny * cols + nx]) { m = true; break; }
+    }
+    if (m) { const a = edge.get(lab[i]); if (a) a.push(i); else edge.set(lab[i], [i]); }
+  }
+  const keys = [...edge.keys()], maxG = Math.ceil((2 * band + 0.3) / step);
+  for (let a = 0; a < keys.length; a++) for (let b = a + 1; b < keys.length; b++) {
+    if (find(keys[a]) === find(keys[b])) continue;
+    let ok = false;
+    for (const p of edge.get(keys[a])!) {
+      const px = p % cols, py = (p / cols) | 0;
+      for (const q of edge.get(keys[b])!) {
+        const qx = q % cols, qy = (q / cols) | 0, d = Math.max(Math.abs(px - qx), Math.abs(py - qy));
+        if (d > maxG) continue;
+        let through = true;
+        for (let t = 1; t < d; t++) {
+          const i = Math.round(py + ((qy - py) * t) / d) * cols + Math.round(px + ((qx - px) * t) / d);
+          if (!mask[i] && !ink[i]) { through = false; break; }
+        }
+        if (through) { ok = true; break; }
+      }
+      if (ok) break;
+    }
+    if (ok) join(keys[a], keys[b]);
+  }
+  const g = new Map<number, { a: number; x0: number; x1: number; y0: number; y1: number; pts: number[] }>();
+  for (let i = 0; i < N; i++) {
+    if (lab[i] < 0) continue;
+    const k = find(lab[i]), x = i % cols, y = (i / cols) | 0;
+    const o = g.get(k);
+    if (!o) { g.set(k, { a: 1, x0: x, x1: x, y0: y, y1: y, pts: [i] }); continue; }
+    o.a++; o.pts.push(i);
+    if (x < o.x0) o.x0 = x;
+    if (x > o.x1) o.x1 = x;
+    if (y < o.y0) o.y0 = y;
+    if (y > o.y1) o.y1 = y;
+  }
+  const groups = [...g.values()].map((o) => ({ ...o, wmm: (o.x1 - o.x0 + 1) * step, hmm: (o.y1 - o.y0 + 1) * step, cx: X0 + ((o.x0 + o.x1) / 2) * step, cy: Y0 + ((o.y0 + o.y1) / 2) * step }));
+  const out = new Set<number>();
+  const top = boxes[0].y, bh = boxes[0].h;
+  for (const o of groups) {
+    if (o.hmm >= EX_DIGIT_H || o.a < EX_MIN_A || o.wmm > EX_MAX_W || o.hmm > EX_MAX_H || o.wmm < EX_MIN_S || o.hmm < EX_MIN_S) continue;
+    if (o.cy < top + bh * EX_LOWER || o.cy > top + bh + 0.2) continue;
+    let near = Infinity;
+    for (const d of groups) if (d !== o) for (const p of o.pts) {
+      const x = p % cols, y = (p / cols) | 0;
+      for (const q of d.pts) { const dd = Math.hypot((q % cols) - x, ((q / cols) | 0) - y) * step; if (dd < near) near = dd; }
+    }
+    if (near < EX_APART) continue;
+    // знак между цифрами чаще оказывается обрывком соседней цифры (флажок «5», хвост «2»): там нужен тёмный, как ручкой
+    const dark = o.pts.reduce((s, p) => s + gv[p], 0) / o.pts.length / paper;
+    const before = groups.some((d) => d.hmm >= EX_DIGIT_H && d.cx > o.cx);
+    if (dark > (before ? EX_DARK_MID : EX_DARK)) continue;
+    let cell = boxes.findIndex((b) => o.cx >= b.x && o.cx < b.x + b.w);
+    if (cell < 0) cell = o.cx < boxes[0].x ? 0 : boxes.length - 1;
+    out.add(cell);
+  }
+  return out;
+}
+
 function openBox(at: At, b: { x: number; y: number; w: number; h: number }): OpenBox {
   const inset = 0.9, step = 0.15;
   const x0 = b.x + inset, x1 = b.x + b.w - inset, y0 = b.y + inset, y1 = b.y + b.h - inset;
@@ -976,6 +1118,7 @@ export function omrRead(img: GrayImage, layout: OmrLayout, opts: OmrOptions = {}
   // Средняя оценка кружков низкая: либо лист сильно изогнут (с дальним поиском кольца ряда находятся все), либо одна из
   // меток чужая (нижний лист стопки) — тогда ряды не сходятся и с дальним поиском, и ответы читались бы со сдвигом
   const codeOk = best.mism === 0 && best.fit >= RING_MIN && ringsOk(at, layout, best.avg);
+  const toPhoto = best.H;
   const gray: Gray = (x, y) => {
     const [u, v] = applyH(best.H, x, y);
     const ix = Math.round(u), iy = Math.round(v);
@@ -995,19 +1138,24 @@ export function omrRead(img: GrayImage, layout: OmrLayout, opts: OmrOptions = {}
     matching: read.matching.map((m) => ({ q: m.q, rows: m.rows.map((r) => ({ row: r.row, ...pickOne(r.options, at, codeOk, gray) })) })),
     open: layout.open.map((o) => {
       const { dx, dy } = fitOpenFrame(at, o.boxes);
+      const extras = openExtras(at, gray, o.boxes.map((b) => ({ ...b, x: b.x + dx, y: b.y + dy })));
       return {
         q: o.q,
-        boxes: o.boxes.map((b) => {
+        boxes: o.boxes.map((b, j): OpenBox => {
+          const box = readCell(b);
+          return extras.has(j) ? { ...box, extra: true } : box;
+        }),
+      };
+      function readCell(b: (typeof o.boxes)[number]): OpenBox {
           let cell = { ...b, x: b.x + dx, y: b.y + dy };
           // У загнутого края листа клетки одной строки уезжают по-разному: рамка этой клетки ищется отдельно
           const own = fitOpenFrame(at, [cell]);
           if (own.here < CELL_OFF && own.s > CELL_SURE) cell = { ...cell, x: cell.x + own.dx, y: cell.y + own.dy };
           const strict = openBox(at, cell);
-          if (strict.hasDigit) return { ...strict, gray: cellGray(img, best.H, cell) };
+          if (strict.hasDigit) return { ...strict, gray: cellGray(img, toPhoto, cell) };
           const faint = openBox(atSoft(), cell);
-          return faint.hasDigit ? { ...faint, gray: cellGray(img, best.H, cell) } : strict;
-        }),
-      };
+          return faint.hasDigit ? { ...faint, gray: cellGray(img, toPhoto, cell) } : strict;
+      }
     }),
   };
 }

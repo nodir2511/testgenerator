@@ -3,6 +3,7 @@ import { ChartNoAxesColumn, ChevronLeft, ChevronRight, CircleAlert, CircleCheck,
 import { blankFor, type Composition, type TicketKey } from '../../supabase/functions/_shared/omrScore';
 import { exportOmrChecksToExcel } from '../lib/omr/exportExcel';
 import { collectEnabled, setCollectEnabled } from '../lib/omr/model';
+import { fingerprint } from './check/autosnap';
 import { DebugPicture, QueueCapture, RefCapture, type Item } from './check/capture';
 import { CustomEdit, CustomList, type CustomKey } from './check/CustomKeys';
 import { DigitsAdmin } from './check/DigitsAdmin';
@@ -12,6 +13,7 @@ import type { Sheet } from '../lib/omr/process';
 import { RefReview, Review, digitModel, type Draft, type KeySource, type Saved } from './check/Review';
 import { ResultDetail, Results, type Api } from './check/Results';
 import { compText, count, nextReady, parseLastSource, queueNote, queueStatus, type LastSource, type Ok, type SavedCheck } from './check/logic';
+import { savedTitle } from './check/session';
 import { confirmDialog, hasNativeBack, useBack, useClosingGuard } from './check/telegram';
 import './check/check.css';
 
@@ -25,6 +27,7 @@ const CUSTOM_KEY = 'omr_custom_keys_v1';
 const LAST_KEY = 'omr_last_source_v1';
 const read = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* память недоступна */ } };
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 function loadCustom(): CustomKey[] {
   try { const v = JSON.parse(read(CUSTOM_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
@@ -39,7 +42,7 @@ type View =
   | { name: 'refScan'; custom: string; from?: 'camera' | 'gallery' }
   | { name: 'refReview'; custom: string; res: Ok; sheet?: Sheet }
   | { name: 'results' }
-  | { name: 'result'; row: SavedCheck }
+  | { name: 'result'; row: SavedCheck; from?: KeySource }
   | { name: 'digits' };
 
 interface Toast { text: string; undo?: () => void }
@@ -61,6 +64,8 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
   const [collect, setCollect] = useState(() => collectEnabled());
   const nextId = useRef(1);
   const shotNumber = useRef(1);
+  // Номер съёмки: ответ сервера, опоздавший к закрытой съёмке, в новую не попадает
+  const scanKey = useRef(0);
   const drafts = useRef(new Map<number, Draft>());
   const editDirty = useRef(false);
   useEffect(() => { void api<{ owner: boolean }>('digits_admin').then((r) => setOwner(!!r.owner)).catch(() => {}); }, [api]);
@@ -103,7 +108,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'center' }); }, [error]);
 
-  const addToQueue = (i: Omit<Item, 'id'>) => { const id = nextId.current++; setQueue((q) => [...q, { ...i, id }]); };
+  const addToQueue = (i: Omit<Item, 'id'>) => { const id = nextId.current++; setQueue((q) => [...q, { ...i, id }]); return id; };
   const dropFromQueue = (id: number) => setQueue((q) => q.filter((i) => i.id !== id));
   /** Переснять: прежний снимок уходит из стопки, сразу открывается камера */
   const retake = (id: number, src: KeySource) => { dropFromQueue(id); go({ name: 'scan', src }); setLive(true); };
@@ -114,6 +119,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
     write(LAST_KEY, JSON.stringify(l));
     setDone([]);
     shotNumber.current = 1;
+    scanKey.current++;
     go({ name: 'scan', src });
   };
   const scanCustom = (c: CustomKey) => startScan({ kind: 'custom', id: c.id, title: c.name, comp: c.comp, layouts: c.layouts, keys: c.keys });
@@ -150,7 +156,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
     if (view.name === 'review') return go({ name: 'scan', src: view.src });
     if (view.name === 'refReview') return go({ name: 'refScan', custom: view.custom });
     if (view.name === 'refScan') return go({ name: 'customEdit', id: view.custom });
-    if (view.name === 'result') return go({ name: 'results' });
+    if (view.name === 'result') return go(view.from ? { name: 'scan', src: view.from } : { name: 'results' });
     if (view.name === 'customEdit') {
       if (editDirty.current && !(await confirmDialog('Ключ не записан. Выйти и потерять правки?'))) return;
       return go({ name: 'custom' });
@@ -159,6 +165,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
       if (live) return setLive(false);
       if (queue.length && !(await confirmDialog(`В стопке ${count(queue.length, 'несохранённый снимок', 'несохранённых снимка', 'несохранённых снимков')}. Выйти и потерять?`))) return;
       setQueue([]);
+      scanKey.current++;
       return go(view.src.kind === 'set' ? { name: 'sets' } : { name: 'custom' });
     }
     go({ name: 'home' });
@@ -166,7 +173,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
   useBack(() => void back());
 
   function onSaved(src: KeySource, item: Item, r: Saved) {
-    setDone((d) => [...d, r]);
+    setDone((d) => [...d, { ...r, n: item.n, print: item.res ? fingerprint(item.res) : undefined }]);
     haptic('ok');
     const next = nextReady(queue, item.id);
     dropFromQueue(item.id);
@@ -268,11 +275,47 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
       {view.name === 'scan' && (() => {
         const src = view.src;
         const ready = queue.filter((i) => i.res);
+        const key = scanKey.current;
+        const sameScan = () => scanKey.current === key;
         return (
           <div className={ready.length ? 'ck-withdock' : ''}>
             <h1>{src.title}</h1>
             <p className="ck-p">{compText(src.comp)}. Ключ есть для вариантов: {Object.keys(src.keys).sort((a, b) => Number(a) - Number(b)).join(', ') || 'нет'}.</p>
-            <QueueCapture layouts={src.layouts} keys={src.keys} loadDigits={() => digitModel(api)} queue={queue} live={live} setLive={setLive} nextNumber={() => shotNumber.current++} onAdd={(i) => { addToQueue(i); if (i.res) haptic('ok'); }} onFail={() => haptic('err')} />
+            <QueueCapture
+              api={api}
+              src={src}
+              done={done}
+              loadDigits={() => digitModel(api)}
+              queue={queue}
+              live={live}
+              setLive={setLive}
+              nextNumber={() => shotNumber.current++}
+              onAdd={(i, draft) => {
+                if (!sameScan()) return fail(new Error(`${i.name}: работа не сохранена, съёмка уже закрыта. Снимите этот лист ещё раз.`));
+                const id = addToQueue(i);
+                // Ответы учителя на вопросы в камере переходят в разбор листа из стопки
+                if (draft) drafts.current.set(id, draft);
+                if (i.res) haptic('ok');
+              }}
+              onFail={() => haptic('err')}
+              onSaved={(r) => { if (sameScan()) { setDone((d) => [...d, r]); haptic('ok'); } }}
+              onUndone={(id) => setDone((d) => d.filter((x) => x.id !== id))}
+            />
+            {done.length > 0 && (
+              <>
+                <h2 className="ck-section">Проверено сейчас<small>{done.length}</small></h2>
+                <div className="ck-list">
+                  {[...done].reverse().map((d) => (
+                    <button key={d.id} className="ck-item" onClick={() => go({ name: 'result', row: { id: d.id, created_at: d.createdAt, student: d.student, ticket_number: d.ticket, score: d.score, max_score: d.max }, from: src })}>
+                      <span className="tg-grow">{savedTitle(d)}<span className="ck-sub">вариант {d.ticket} · {timeOf(d.createdAt)}</span></span>
+                      <span className="pts">{d.score} из {d.max}</span>
+                      <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+                <button className="tg-btn-secondary" style={{ marginTop: 10 }} onClick={() => void exportOmrChecksToExcel(done.map((d) => ({ student: d.student || (d.n ? savedTitle(d) : ''), score: d.score, max_score: d.max, ticket_number: d.ticket, created_at: d.createdAt })), src.title).catch(() => fail(new Error('Не удалось сохранить файл Excel. Попробуйте ещё раз.')))}><Download size={18} aria-hidden="true" />Скачать в Excel</button>
+              </>
+            )}
             {queue.length > 0 && (
               <>
                 <h2 className="ck-section">Стопка<small>{queue.length}</small></h2>
@@ -295,15 +338,6 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
                     );
                   })}
                 </div>
-              </>
-            )}
-            {done.length > 0 && (
-              <>
-                <h2 className="ck-section">Проверено сейчас<small>{done.length}</small></h2>
-                <div className="ck-list">
-                  {done.slice(-30).reverse().map((d) => <div key={d.id} className="ck-item" style={{ cursor: 'default' }}><span className="tg-grow">{d.student || 'Без имени'}<span className="ck-sub">вариант {d.ticket}</span></span><span className="pts">{d.score} из {d.max}</span></div>)}
-                </div>
-                <button className="tg-btn-secondary" style={{ marginTop: 10 }} onClick={() => void exportOmrChecksToExcel(done.map((d) => ({ student: d.student, score: d.score, max_score: d.max, ticket_number: d.ticket, created_at: d.createdAt })), src.title).catch(() => fail(new Error('Не удалось сохранить файл Excel. Попробуйте ещё раз.')))}><Download size={18} aria-hidden="true" />Скачать в Excel</button>
               </>
             )}
             {ready.length > 0 && (
@@ -374,7 +408,13 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
       })()}
 
       {view.name === 'results' && <Results api={api} onError={fail} onOpen={(row) => go({ name: 'result', row })} />}
-      {view.name === 'result' && <ResultDetail api={api} row={view.row} onError={fail} onDeleted={() => { haptic('ok'); go({ name: 'results' }); setToast({ text: 'Результат удалён' }); }} />}
+      {view.name === 'result' && <ResultDetail api={api} row={view.row} onError={fail} onDeleted={() => {
+        haptic('ok');
+        const { from, row } = view;
+        // Работу открывали из итога съёмки — туда и возвращаемся
+        if (from) { setDone((d) => d.filter((x) => x.id !== row.id)); go({ name: 'scan', src: from }); } else go({ name: 'results' });
+        setToast({ text: 'Результат удалён' });
+      }} />}
       {view.name === 'digits' && <DigitsAdmin api={api} onError={fail} />}
 
       {toast && <div className="ck-toast" role="status"><span>{toast.text}</span>{toast.undo && <button onClick={toast.undo}>Отменить</button>}</div>}
