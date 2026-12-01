@@ -142,6 +142,42 @@ describe('распознавание бланка по снимку', () => {
     });
   }
 
+  // Реальный бланк (пачка batch-20, №36): контуры кружков пропечатаны неровно, левая дуга почти цвета бумаги. При строгом
+  // пороге кольца рвутся, настоящая четвёрка меток набирала 0,75 при пороге 0,75, и чёткий снимок отвергался как
+  // «не тот бланк». Кольца перепроверяются по мягкой бинаризации — бланк принимается, ответы читаются
+  for (const deg of [0, 3, 180 - 4]) {
+    it(`бледный контур кружков не мешает принять бланк (снимок под ${deg}°)`, () => {
+      const layout = OMR_LAYOUTS.chem;
+      const { img, truth } = render(layout, 81, deg, { faintRing: 180 });
+      const res = omrRead(img, layout);
+      expect(res.ok && res.codeOk).toBe(true);
+      if (!res.ok) return;
+      expect(res.variant.answer).toBe(truth.variant);
+      expect(res.tests.map((t) => t.answer)).toEqual(truth.tests);
+      expect(res.matching.map((m) => m.rows.map((r) => (r.answer === null ? null : Number(r.answer))))).toEqual(truth.matching);
+      // Чужая раскладка на том же снимке по-прежнему не принимается
+      for (const id of ids.filter((x) => x !== 'chem' && x !== 'phys')) {
+        const other = omrRead(img, OMR_LAYOUTS[id]);
+        expect(other.ok && other.codeOk).toBe(false);
+      }
+    });
+  }
+
+  // Реальные бланки химии (пачка batch-20, №5–7): правый край листа прогнулся, и строка клеток открытого ответа уехала
+  // на 3–4,6 мм — дальше подстройки рамки (1,5 мм). Перегородки клеток попадали в окна чтения, пустые клетки читались
+  // как «1» (5 → «7111»), а цифра в первой клетке терялась. Рамка строки ищется дальше, если рядом не нашлась
+  for (const deg of [0, 3, 180 - 4]) {
+    it(`клетки открытого ответа на прогнувшемся листе читаются (снимок под ${deg}°)`, () => {
+      const layout = OMR_LAYOUTS.chem;
+      const { img, truth } = render(layout, 10, deg, { sag: 3 });
+      const res = omrRead(img, layout);
+      expect(res.ok && res.codeOk).toBe(true);
+      if (!res.ok) return;
+      expect(res.open.map((o) => o.boxes.filter((b) => b.hasDigit).length)).toEqual(truth.open);
+      expect(res.tests.map((t) => t.answer)).toEqual(truth.tests);
+    });
+  }
+
   // Реальный бланк таджикского: кружки закрашены ровно и серо (темнее бумаги всего на 15–35 %). Двоичный порог видел из
   // них малую часть, и больше половины ответов читались пустыми. Пустые кружки по яркости 0,92–1,0 от бумаги, отмеченные
   // 0,64–0,85: в ряду без отметки по порогу ответом с сомнением берётся кружок, заметно темнее остальных.
