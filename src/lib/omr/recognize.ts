@@ -395,15 +395,28 @@ export function fitOpenFrame(at: At, boxes: Array<{ x: number; y: number; w: num
   };
   const here = score(0, 0); // совпадение рамки без сдвига
   let best = { dx: 0, dy: 0, s: here };
-  for (let iy = -10; iy <= 10; iy++) for (let ix = -10; ix <= 10; ix++) {
-    const dx = ix * 0.15, dy = iy * 0.15;
-    // при равной оценке — меньший сдвиг
-    const sc = score(dx, dy) - 0.004 * Math.hypot(dx, dy);
-    if (sc > best.s + 1e-9) best = { dx, dy, s: sc };
+  const scan = (n: number, step: number) => {
+    for (let iy = -n; iy <= n; iy++) for (let ix = -n; ix <= n; ix++) {
+      const dx = ix * step, dy = iy * step;
+      // при равной оценке — меньший сдвиг
+      const sc = score(dx, dy) - 0.004 * Math.hypot(dx, dy);
+      if (sc > best.s + 1e-9) best = { dx, dy, s: sc };
+    }
+  };
+  scan(10, 0.15);
+  // Край листа прогнулся: клетки уехали на 3–4,6 мм (пачка batch-20, №5–7), перегородки попадали в окна, и пустые клетки
+  // читались как «1». Ищем дальше, но меньше ширины клетки (6 мм) — на соседнюю клетку рамка не перескакивает
+  if (best.s < OPEN_WIDE_IF) {
+    const near = best;
+    scan(16, 0.3);
+    if (best.s < OPEN_WIDE_IF) best = near;
   }
   // линии рамки не нашлись (клетка пустая и без рамки в кадре, засветка) — оставляем как в раскладке
   return best.s >= 0.3 ? { ...best, here } : { dx: 0, dy: 0, here, s: best.s };
 }
+
+/** Ниже какой доли совпадения рамка строки клеток ищется дальним поиском (до 4,8 мм) и с какой дальний сдвиг принимается */
+const OPEN_WIDE_IF = 0.8;
 
 /** Рамка клетки: ниже какой доли совпадения место клетки считается неверным и выше какой — найденным заново */
 const CELL_OFF = 0.5, CELL_SURE = 0.8;
@@ -1117,15 +1130,18 @@ export function omrRead(img: GrayImage, layout: OmrLayout, opts: OmrOptions = {}
 
   // Средняя оценка кружков низкая: либо лист сильно изогнут (с дальним поиском кольца ряда находятся все), либо одна из
   // меток чужая (нижний лист стопки) — тогда ряды не сходятся и с дальним поиском, и ответы читались бы со сдвигом
-  const codeOk = best.mism === 0 && best.fit >= RING_MIN && ringsOk(at, layout, best.avg);
+  let soft: At | null = null;
+  const atSoft = () => (soft ??= sampler(adaptiveBinary(img, Math.max(31, Math.round(w / 8) | 1), OPEN_SOFT_K), w, h, best.H));
+  // Контуры кружков напечатаны бледно (кончается тонер): при строгом пороге кольца рвутся, и настоящая четвёрка меток
+  // набирает лишь 0,75 (пачка batch-20, №36). Тогда кольца проверяются по мягкой бинаризации: у настоящей четвёрки
+  // дальний поиск даёт 0,93, у четвёрки с чужой меткой — 0,47
+  const codeOk = best.mism === 0 && best.fit >= RING_MIN && (ringsOk(at, layout, best.avg) || ringsFar(atSoft(), layout) >= RINGS_FAR_MIN);
   const toPhoto = best.H;
   const gray: Gray = (x, y) => {
     const [u, v] = applyH(best.H, x, y);
     const ix = Math.round(u), iy = Math.round(v);
     return ix < 0 || iy < 0 || ix >= w || iy >= h ? -1 : img.data[iy * w + ix];
   };
-  let soft: At | null = null;
-  const atSoft = () => (soft ??= sampler(adaptiveBinary(img, Math.max(31, Math.round(w / 8) | 1), OPEN_SOFT_K), w, h, best.H));
   return {
     ok: true,
     codeOk,
