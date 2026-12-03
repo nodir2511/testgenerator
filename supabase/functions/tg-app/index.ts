@@ -11,9 +11,9 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import * as T from '../_shared/ticketing.ts';
-import { allowedSubjectIds, generateAndSend, limitsFor, linkedUser, resendBatch, sendDocument, userMessage, type Limits } from '../_shared/generate.ts';
-import { matchingAnswer, openAnswer, testAnswer } from '../_shared/answerKey.ts';
+import { allowedSubjectIds, generateAndSend, deliverBatch, limitsFor, linkedUser, resendBatch, sendDocument, userMessage, type Limits } from '../_shared/generate.ts';
 import { MATCHING_ROWS, blankFor, maxPoints, scoreAnswers, type Answers, type Composition, type TicketKey } from '../_shared/omrScore.ts';
+import { canEditDailyKey, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
 import { verifyInitData } from '../_shared/tgInitData.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -120,34 +120,34 @@ const BLANKS_URL = 'https://raw.githubusercontent.com/nodir2511/testgenerator/ma
 const MAX_DIGIT_SAMPLES = 2000;
 const LAYOUT_IDS = ['chem', 'phys', 'bio', 'taj', 'chemphys', 'bioday'];
 
-// Ключ билета по снимкам вопросов: порядок как в билете, у соответствия всегда четыре пункта A–D
-function ticketKeyOf(questions: any[]): { key: TicketKey; comp: Composition } {
-  const snaps = [...questions].sort((x, y) => x.order_index - y.order_index).map((q) => q.question_snapshot);
-  const of = (t: string) => snaps.filter((s) => s.type === t);
-  const tests = of('test'), matching = of('matching'), open = of('open');
-  const key: TicketKey = {
-    tests: tests.map((s) => testAnswer(s)),
-    matching: matching.map((s) => {
-      const a = matchingAnswer(s);
-      return Array.from({ length: MATCHING_ROWS }, (_, i) => a[i] ?? null);
-    }),
-    open: open.map((s) => openAnswer(s)),
-  };
-  return { key, comp: { test: tests.length, matching: matching.length, open: open.length } };
-}
-
 async function batchKeys(userId: string, batchId: string) {
   const { data: batch } = await sb.from('ticket_batches').select('id, title, created_by, generation_params').eq('id', batchId).maybeSingle();
   if (!batch || batch.created_by !== userId || batch.generation_params?.source === 'cluster') return null;
+  await sb.from('ticket_batches').update({ last_used_at: new Date().toISOString() }).eq('id', batchId).lt('last_used_at', new Date(Date.now() - 3600_000).toISOString()); // автоочистка забытых наборов
   const { data: rows, error } = await sb.from('tickets')
     .select('ticket_number, questions:ticket_questions(order_index, question_snapshot)')
     .eq('batch_id', batchId).order('ticket_number');
   if (error || !rows?.length) return null;
-  const tickets = rows.map((t: any) => ({ number: t.ticket_number as number, ...ticketKeyOf(t.questions ?? []) }));
+  const tickets = rows.map((t: any) => ({ number: t.ticket_number as number, ...keyOfSnapshots([...(t.questions ?? [])].sort((x: any, y: any) => x.order_index - y.order_index).map((q: any) => q.question_snapshot)) }));
   return { title: batch.title as string, tickets };
 }
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+
+// Ежедневный тест: проверка видимости и активности, ключи по вариантам. null — теста нет или он недоступен.
+async function loadDaily(user: { id: string; role?: string }, testId: string) {
+  const { data: test } = await sb.from('daily_tests').select('id, subject_id, title, group_kind, section, is_active, subject:subjects(name, is_deleted)').eq('id', testId).maybeSingle();
+  if (!test || !test.is_active || test.subject?.is_deleted) return null;
+  const allowed = await allowedSubjectIds(sb, user);
+  if (allowed && !allowed.includes(test.subject_id)) return null;
+  const { data: items } = await sb.from('daily_test_items').select('variant, position, question_id, snapshot').eq('test_id', testId);
+  if (!items?.length) return null;
+  const { comp, keys } = dailyKeys(items as any);
+  const blank = blankFor(comp);
+  return { test, items: items as any[], comp, keys, layouts: blank ? blank.layouts : null, allowed };
+}
+
+const NO_BLANK = (c: Composition) => `Для состава билета ${c.test}/${c.matching}/${c.open} нет бланка. Подходят: 18/2/7, 20/4/2 и 8/2/2 (тесты / соответствия / открытые).`;
 const isLetter = (v: unknown) => v === null || (typeof v === 'string' && /^[A-D]$/.test(v));
 const isDigit5 = (v: unknown) => v === null || (typeof v === 'string' && /^[1-5]$/.test(v));
 
@@ -276,7 +276,20 @@ Deno.serve(async (req) => {
         let key: TicketKey | null = null;
         let batchId: string | null = null;
         let ticketNumber: number | null = null;
-        if (typeof body.batchId === 'string') {
+        let dailyTestId: string | null = null;
+        let dailySession: string | null = null;
+        let qids: (string | null)[] | null = null;
+        if (isUuid(body.dailyTestId)) {
+          if (!isUuid(body.sessionId)) return json({ error: 'Съёмка не начата. Откройте тест заново.' }, 400);
+          const d = await loadDaily(user, body.dailyTestId);
+          if (!d) return json({ error: 'Тест не найден' }, 404);
+          const variant = int(body.ticketNumber);
+          const k = d.keys[variant];
+          if (!k) return json({ error: 'Вариант не найден в тесте' }, 404);
+          if (d.comp.test !== comp.test || d.comp.matching !== comp.matching || d.comp.open !== comp.open) return json({ error: 'Некорректный состав бланка' }, 400);
+          key = k; ticketNumber = variant; dailyTestId = body.dailyTestId; dailySession = body.sessionId;
+          qids = d.items.filter((i: any) => i.variant === variant).sort((a: any, b: any) => a.position - b.position).map((i: any) => i.question_id ?? null);
+        } else if (typeof body.batchId === 'string') {
           // Ключ берём из базы, а не от приложения
           const r = await batchKeys(user.id, body.batchId);
           const t = r?.tickets.find((x) => x.number === int(body.ticketNumber));
@@ -295,13 +308,151 @@ Deno.serve(async (req) => {
         if ((savedToday ?? 0) >= 2000) return json({ error: 'За сутки сохранено слишком много проверок. Продолжите завтра.' }, 429);
         const { data, error } = await sb.from('omr_checks').insert({
           user_id: user.id, batch_id: batchId, ticket_number: ticketNumber, student, layout,
-          score: score.score, max_score: score.max, details: { answers, key, ok: { tests: score.tests, matching: score.matching, open: score.open } },
+          ...(dailyTestId ? { daily_test_id: dailyTestId, daily_session: dailySession } : {}),
+          score: score.score, max_score: score.max, details: { answers, key, ok: { tests: score.tests, matching: score.matching, open: score.open }, ...(qids ? { qids } : {}) },
         }).select('id, created_at').single();
         if (error) {
           console.error('tg-app check_save', error);
           return json({ error: 'Не удалось сохранить результат' }, 500);
         }
         return json({ ok: true, id: data.id, score: score.score, max: score.max || maxPoints(comp) });
+      }
+      // ---------------- Ежедневные тесты ----------------
+      case 'daily_tree': {
+        const [subjects, { data: tests }, { data: mineRows }] = await Promise.all([
+          subjectList(user),
+          sb.from('daily_tests').select('id, subject_id, group_kind, section, title, order_index, comp').eq('is_active', true),
+          sb.from('user_subjects').select('subject_id').eq('user_id', user.id),
+        ]);
+        const bySubject = new Map<string, any[]>();
+        for (const t of tests ?? []) (bySubject.get(t.subject_id) ?? bySubject.set(t.subject_id, []).get(t.subject_id)!).push(t);
+        const out = subjects.map((s: any) => {
+          const list = bySubject.get(s.id) ?? [];
+          const groups = (['intensive', 'standard'] as const).map((kind) => {
+            const secs = new Map<string, { min: number; tests: any[] }>();
+            for (const t of list.filter((x) => x.group_kind === kind)) {
+              const e = secs.get(t.section) ?? { min: t.order_index, tests: [] };
+              e.min = Math.min(e.min, t.order_index);
+              e.tests.push(t);
+              secs.set(t.section, e);
+            }
+            const sections = [...secs.entries()].sort((a, b) => a[1].min - b[1].min || a[0].localeCompare(b[0], 'ru')).map(([name, e]) => ({
+              name,
+              tests: e.tests.sort((a, b) => a.order_index - b.order_index || a.title.localeCompare(b.title, 'ru')).map((t) => ({ id: t.id, title: t.title, comp: t.comp })),
+            }));
+            return { kind, sections };
+          }).filter((g) => g.sections.length);
+          return { id: s.id, name: s.name, groups };
+        });
+        return json({ subjects: out, mine: (mineRows ?? []).map((r: any) => r.subject_id) });
+      }
+      case 'daily_key': {
+        if (!isUuid(body.testId)) return json({ error: 'Тест не найден' }, 404);
+        const d = await loadDaily(user, body.testId);
+        if (!d) return json({ error: 'Тест не найден' }, 404);
+        if (!d.layouts) return json({ error: NO_BLANK(d.comp) }, 422);
+        const assigned = user.role === 'subject_admin' ? d.allowed : null;
+        return json({
+          title: d.test.title, subject: d.test.subject?.name ?? '', subjectId: d.test.subject_id, comp: d.comp, layouts: d.layouts, keys: d.keys,
+          canEdit: canEditDailyKey(user, d.test.subject_id, assigned),
+        });
+      }
+      case 'daily_stats': {
+        if (!isUuid(body.sessionId)) return json({ count: 0, rows: [] });
+        const { data: checks, error } = await sb.from('omr_checks').select('daily_test_id, ticket_number, details').eq('user_id', user.id).eq('daily_session', body.sessionId).order('created_at', { ascending: true });
+        if (error) return json({ error: 'Не удалось загрузить разбор' }, 500);
+        if (!checks?.length) return json({ count: 0, rows: [] });
+        const testId = checks[0].daily_test_id as string;
+        const d = await loadDaily(user, testId);
+        if (!d) return json({ error: 'Тест недоступен' }, 404);
+        const used = checks.filter((c: any) => c.daily_test_id === testId);
+        const rows = dailyStats(
+          used.map((c: any) => ({ ticket: c.ticket_number, answers: c.details?.answers, ok: c.details?.ok })),
+          d.items,
+        );
+        return json({ testId, title: d.test.title, count: used.length, rows });
+      }
+      case 'daily_send': {
+        if (!isUuid(body.testId)) return json({ error: 'Тест не найден' }, 404);
+        if (body.lang !== 'ru' && body.lang !== 'tg' && body.lang !== 'both') return json({ error: 'Выберите язык' }, 400);
+        if (body.what !== 'test' && body.what !== 'key') return json({ error: 'Выберите, что отправить' }, 400);
+        const d = await loadDaily(user, body.testId);
+        if (!d) return json({ error: 'Тест не найден' }, 404);
+        const byVariant = new Map<number, any[]>();
+        for (const it of d.items) (byVariant.get(it.variant) ?? byVariant.set(it.variant, []).get(it.variant)!).push(it);
+        const tickets = [...byVariant.entries()].sort((a, b) => a[0] - b[0]).map(([variant, list]) => ({
+          ticketNumber: variant,
+          questions: list.sort((a: any, b: any) => a.position - b.position).map((i: any) => ({ question_snapshot: i.snapshot })),
+        }));
+        const group = d.test.group_kind === 'intensive' ? 'Интенсив' : 'Стандарт';
+        const { data: gotLock } = await sb.rpc('acquire_generation_lock', { p_user: user.id, p_ttl_seconds: 180 });
+        if (gotLock === false) return json({ error: 'Предыдущая генерация ещё выполняется. Подождите минуту.' }, 429);
+        try {
+          await deliverBatch({
+            sb, botToken: BOT_TOKEN, chat: tgUser.id, lang: body.lang, subjectId: d.test.subject_id,
+            title: `${d.test.title} (${group}, ${d.test.section})`, chapterIds: [], topicIds: [], tickets,
+            parts: body.what === 'key' ? 'key' : 'tickets',
+          });
+          return json({ ok: true });
+        } catch (e) {
+          console.error('tg-app daily_send failed', e);
+          return json({ error: userMessage(e, 'Не удалось отправить файл') }, 422);
+        } finally {
+          await sb.from('generation_locks').delete().eq('user_id', user.id);
+        }
+      }
+      case 'daily_key_save': {
+        if (!isUuid(body.testId)) return json({ error: 'Тест не найден' }, 404);
+        const d = await loadDaily(user, body.testId);
+        if (!d) return json({ error: 'Тест не найден' }, 404);
+        const assigned = user.role === 'subject_admin' ? d.allowed : null;
+        if (!canEditDailyKey(user, d.test.subject_id, assigned)) return json({ error: 'Править ключ могут только админы по этому предмету' }, 403);
+        const variant = Number(body.variant);
+        const list = d.items.filter((i: any) => i.variant === variant).sort((a: any, b: any) => a.position - b.position);
+        if (!Number.isInteger(variant) || !list.length) return json({ error: 'Вариант не найден' }, 400);
+        const key = cleanKey(body.key, d.comp);
+        if (!key) return json({ error: 'Некорректный ключ' }, 400);
+        const before = d.keys[variant];
+        const snaps = withKey(list.map((i: any) => i.snapshot), key);
+        const { error: upErr } = await sb.from('daily_test_items').upsert(
+          list.map((it: any, i: number) => ({ test_id: body.testId, variant, position: it.position, question_id: it.question_id, snapshot: snaps[i] })),
+          { onConflict: 'test_id,variant,position' },
+        );
+        if (upErr) { console.error('tg-app daily_key_save', upErr); return json({ error: 'Не удалось сохранить ключ' }, 500); }
+        const newKey = keyOfSnapshots(snaps).key;
+        const { error: auditErr } = await sb.from('audit_logs').insert({ user_id: user.id, action: 'daily_key_edit', entity_type: 'daily_test', entity_id: body.testId, details: { variant, before, after: newKey } });
+        if (auditErr) console.error('tg-app daily_key_save audit', auditErr);
+        const rescored: Array<{ id: string; score: number; max: number }> = [];
+        if (isUuid(body.sessionId)) {
+          const { data: checks } = await sb.from('omr_checks').select('id, details')
+            .eq('user_id', user.id).eq('daily_session', body.sessionId).eq('daily_test_id', body.testId).eq('ticket_number', variant);
+          for (const c of checks ?? []) {
+            const answers = c.details?.answers;
+            if (!answers) continue;
+            const r = scoreAnswers(newKey, answers);
+            const { error } = await sb.from('omr_checks').update({ score: r.score, max_score: r.max, details: { ...c.details, key: newKey, ok: { tests: r.tests, matching: r.matching, open: r.open } } }).eq('id', c.id);
+            if (error) console.error('tg-app daily_key_save rescore', error);
+            else rescored.push({ id: c.id, score: r.score, max: r.max });
+          }
+        }
+        const { keys } = dailyKeys(d.items.map((i: any) => i.variant === variant ? { ...i, snapshot: snaps[list.indexOf(i)] } : i));
+        return json({ ok: true, keys, rescored });
+      }
+      case 'daily_sessions': {
+        if (!isUuid(body.testId)) return json({ sessions: [] });
+        const { data, error } = await sb.from('omr_checks').select('daily_session, created_at, score, max_score')
+          .eq('user_id', user.id).eq('daily_test_id', body.testId).not('daily_session', 'is', null).order('created_at', { ascending: false }).limit(2000);
+        if (error) return json({ error: 'Не удалось загрузить съёмки' }, 500);
+        const m = new Map<string, { id: string; at: string; count: number; sum: number; max: number }>();
+        for (const r of data ?? []) {
+          const e = m.get(r.daily_session) ?? { id: r.daily_session, at: r.created_at, count: 0, sum: 0, max: 0 };
+          e.count++; e.sum += r.score ?? 0; e.max = Math.max(e.max, r.max_score ?? 0);
+          if (r.created_at < e.at) e.at = r.created_at;
+          m.set(r.daily_session, e);
+        }
+        const sessions = [...m.values()].sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, 20)
+          .map((e) => ({ id: e.id, at: e.at, count: e.count, avg: Math.round((e.sum / e.count) * 10) / 10, max: e.max }));
+        return json({ sessions });
       }
       case 'check_list': {
         let q = sb.from('omr_checks').select('id, created_at, student, ticket_number, score, max_score, batch_id').eq('user_id', user.id).order('created_at', { ascending: false }).limit(300);
@@ -334,12 +485,13 @@ Deno.serve(async (req) => {
       }
       case 'digits_save': {
         const list = Array.isArray(body.samples) ? body.samples.slice(0, 40) : [];
-        const rows: Array<{ user_id: string; digit: number; px: string; layout: string | null }> = [];
+        const rows: Array<{ user_id: string; digit: number; px: string; layout: string | null; cell: string | null; fixed: boolean }> = [];
         const layout = typeof body.layout === 'string' && LAYOUT_IDS.includes(body.layout) ? body.layout : null;
         for (const s of list) {
           const d = s?.d, px = s?.px;
           if (!Number.isInteger(d) || d < 0 || d > 9 || typeof px !== 'string' || !/^[A-Za-z0-9+/]{262}==$/.test(px)) continue;
-          rows.push({ user_id: user.id, digit: d, px, layout });
+          const cell = typeof s?.g === 'string' && /^[A-Za-z0-9+/]{1195}=$/.test(s.g) ? s.g : null; // вырезка 28×32 для обучения
+          rows.push({ user_id: user.id, digit: d, px, layout, cell, fixed: s?.w === true });
         }
         if (!rows.length) return json({ ok: true, saved: 0 });
         const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();

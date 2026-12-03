@@ -207,6 +207,9 @@ function pool2(src: Float64Array, h: number, w: number, c: number): Float64Array
   return out;
 }
 
+/** Ниже этой уверенности цифра идёт на ручную проверку. */
+const CELL_SURE = 0.7;
+
 /** Предсказание цифры по серой вырезке всей клетки (CELL_W×CELL_H байт, как на фото: тёмные чернила) */
 export function predictDigitNnCell(gray: Uint8Array): DigitNnPrediction {
   const { conv, W1, b1, W2, b2 } = loadCellWeights();
@@ -250,8 +253,8 @@ export function predictDigitNnCell(gray: Uint8Array): DigitNnPrediction {
     probs[k] /= sumExp;
     if (probs[k] > prob) { prob = probs[k]; digit = k; }
   }
-  // Порог 0,65 на отложенных пачках: помечено 6 % клеток, в них 80 % ошибок; среди остальных верно 99,7 %
-  return { digit, prob, unsure: prob < 0.65, strong: prob >= 0.65, probs };
+  // Порог 0,7 на отложенных пачках (1711 цифр): помечено 7,7 % клеток, в них 21 из 26 ошибок; среди остальных верно 99,7 %
+  return { digit, prob, unsure: prob < CELL_SURE, strong: prob >= CELL_SURE, probs };
 }
 
 /** Предсказание цифры по ячейке открытого вопроса: по серой вырезке всей клетки, а если её нет — по рисунку 14×14 */

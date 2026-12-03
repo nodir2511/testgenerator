@@ -13,9 +13,14 @@ import { matchRect, openRect, testRect, variantRect } from '../../lib/omr/rectif
 import { Bubbles, CompareLegend, OpenRow, SheetGrid } from './Sheet';
 
 export interface KeySource {
-  kind: 'set' | 'custom';
+  kind: 'set' | 'custom' | 'daily';
   id: string;
   batchId?: string;
+  /** Ежедневный тест: id теста и съёмки (одна съёмка — один разбор), право править ключ, предмет */
+  dailyTestId?: string;
+  sessionId?: string;
+  canEdit?: boolean;
+  subjectId?: string;
   title: string;
   comp: { test: number; matching: number; open: number };
   layouts: string[];

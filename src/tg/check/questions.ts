@@ -1,7 +1,7 @@
 // Вопросы в камере: о чём спросить учителя, прежде чем сохранить лист, и как применить его ответы (чистая логика, проверяется тестами).
 import type { Answers, TicketKey } from '../../../supabase/functions/_shared/omrScore';
 import { MORE_TEXT, answersFromResult, qualityWarnings, variantFromResult } from '../../lib/omr/answers';
-import { collectSamples, type OpenHint } from '../../lib/omr/model';
+import { collectSamples, type DigitSampleOut, type OpenHint } from '../../lib/omr/model';
 import type { Picked } from '../../lib/omr/types';
 import { doubtRows, setMatch, setOpen, setTest, type CellId, type Ok } from './logic';
 
@@ -113,7 +113,7 @@ export function corrected(res: Ok, hints: Hints, q: Quiz): { res: Ok; hints: Hin
 }
 
 /** Картинки цифр для обучения — по правилу collectSamples, но только с открытых ответов, о которых спросили учителя */
-export function askedSamples(res: Ok, hints: Hints, q: Quiz): Array<{ d: number; px: string }> {
+export function askedSamples(res: Ok, hints: Hints, q: Quiz): DigitSampleOut[] {
   const at = q.openAsked;
   return collectSamples(at.map((i) => res.open[i]), at.map((i) => q.answers.open[i]), at.map((i) => hints[i]));
 }

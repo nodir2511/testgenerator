@@ -3,7 +3,7 @@ import { OMR_LAYOUTS } from '../src/lib/omr/layouts.generated';
 import { omrRead } from '../src/lib/omr/recognize';
 import { BLANKS, scoreAnswers } from '../supabase/functions/_shared/omrScore';
 import {
-  answersOfKey, compText, count, dayLabel, doubtRows, emptyAnswers, filterChecks, groupByDay, missingCount, nextReady, parseDetails,
+  answersOfKey, applyRescored, compText, count, dayLabel, doubtRows, emptyAnswers, filterChecks, groupByDay, missingCount, nextReady, parseDetails,
   parseLastSource, percent, plural, questionNumbers, queueName, queueNote, queueStatus, setMatch, setOpen, setTest, tone, wrongList, type Ok, type SavedCheck,
 } from '../src/tg/check/logic';
 import { render } from './omrRender';
@@ -148,6 +148,37 @@ describe('результаты', () => {
 
   it('«Продолжить»: испорченная запись не ломает экран', () => {
     expect(parseLastSource('{"kind":"set","id":"b1","title":"Химия"}')).toEqual({ kind: 'set', id: 'b1', title: 'Химия' });
+    expect(parseLastSource('{"kind":"daily","id":"t","title":"Темы 1–2"}')).toEqual({ kind: 'daily', id: 't', title: 'Темы 1–2' });
     for (const bad of [null, '', '{', '{"kind":"x","id":"1","title":""}', '{"kind":"set","id":"","title":"a"}', '[]']) expect(parseLastSource(bad)).toBeNull();
+  });
+});
+
+describe('ежедневные тесты: шаг назад в каталоге', () => {
+  it('снимается последний явный выбор, потом каталог закрывается', async () => {
+    const { dailyPathUp } = await import('../src/tg/check/Daily');
+    expect(dailyPathUp({ subject: 's', kind: 'intensive', section: 'Темы 1–2' })).toEqual({ subject: 's', kind: 'intensive' });
+    expect(dailyPathUp({ subject: 's', kind: 'intensive' })).toEqual({ subject: 's' });
+    expect(dailyPathUp({ subject: 's' })).toEqual({});
+    expect(dailyPathUp({})).toBeNull();
+  });
+});
+
+describe('applyRescored', () => {
+  const at = '2026-12-03T10:00:00Z';
+  const done = [
+    { id: 'a', student: 'Аня', score: 5, max: 10, ticket: 1, createdAt: at, n: 1 },
+    { id: 'b', student: 'Боря', score: 7, max: 10, ticket: 2, createdAt: at, n: 2 },
+    { id: 'c', student: '', score: 3, max: 10, ticket: 1, createdAt: at, n: 3, print: 'p' },
+  ];
+  it('меняет балл только у пересчитанных работ, порядок прежний', () => {
+    const r = applyRescored(done, [{ id: 'c', score: 4, max: 11 }, { id: 'a', score: 6, max: 11 }, { id: 'zz', score: 1, max: 1 }]);
+    expect(r.map((d) => d.id)).toEqual(['a', 'b', 'c']);
+    expect(r[0]).toEqual({ ...done[0], score: 6, max: 11 });
+    expect(r[1]).toBe(done[1]);
+    expect(r[2]).toEqual({ ...done[2], score: 4, max: 11 });
+    expect(done[0].score).toBe(5);
+  });
+  it('пустой пересчёт ничего не меняет', () => {
+    expect(applyRescored(done, [])).toEqual(done);
   });
 });

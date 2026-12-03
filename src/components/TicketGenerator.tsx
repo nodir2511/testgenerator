@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
+import { markBatchUsed } from '../lib/batchUsage';
 import { examProfileFor } from '../../supabase/functions/_shared/examProfiles';
 import { nctConfigFor } from '../../supabase/functions/_shared/nctConfigs';
 import { CHEM_CONFIG, NCT_DEFAULT_DIFFICULTY, type NctDifficultyShares } from '../../supabase/functions/_shared/nct';
@@ -506,6 +507,7 @@ export const TicketGenerator: React.FC = () => {
     const id = generatedBatch?.id;
     if (!id) return;
     let off = false;
+    markBatchUsed(id);
     (async () => {
       const { data: row, error } = await supabase.from('ticket_batches').select('id, generation_params').eq('id', id).maybeSingle();
       if (off || error) return;

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { saveAs } from 'file-saver';
 import { CheckCircle2, Download, FileText, Archive, Loader2, AlertTriangle, Upload } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { markBatchUsed } from '../lib/batchUsage';
 import { describeError, notifyError } from '../lib/errors';
 import { isClusterBatch, loadBatchVariants, saveClusterBatch, uploadFileImages } from '../lib/clusterStore';
 import { keyKindOf } from '../lib/answerKey';
@@ -105,6 +106,7 @@ function useBatches(subjectId: string) {
 }
 
 async function loadArchiveTicket(batchId: string, n: number): Promise<Snap[]> {
+  markBatchUsed(batchId);
   const { data, error } = await supabase
     .from('tickets')
     .select('ticket_number, questions:ticket_questions(order_index, question_snapshot)')

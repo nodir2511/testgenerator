@@ -11,7 +11,9 @@
 #   python scripts/train-cell-nn.py                      — обучение на всём, запись весов
 #   python scripts/train-cell-nn.py --holdout batch-9    — честная проверка: пачка в обучение не идёт, веса не пишутся
 #   python scripts/train-cell-nn.py --all-holdouts       — все пачки по очереди, сумма верных
+#   ... --all-holdouts --folds 5                        — быстрый вариант: пачки в 5 групп, откладывается группа целиком (≈ в 4 раза быстрее)
 #   ... --all-holdouts --probs файл.json                 — заодно записать вероятности отложенных цифр (для порога уверенности)
+#   --drop batch-20 — убрать пачки из данных (сравнение «с новыми цифрами и без»); на Mac с M-процессором считает видеоядро (mps).
 #   --seed N — начальное число (по умолчанию 42); наборы данных сравнивают по сумме нескольких чисел (1, 2, 3).
 import base64, gzip, json, math, os, sys, time, urllib.request
 import numpy as np
@@ -23,11 +25,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MNIST_DIR = os.path.normpath(os.path.join(HERE, '..', 'scratch', 'mnist'))
 MNIST_URL = 'https://ossci-datasets.s3.amazonaws.com/mnist/'
 H, W = 32, 28
-ARCH, FC, OUT = (12, 12, 'P', 24, 24, 'P', 48, 'P'), 64, 10
+ARCH, FC, OUT = (16, 16, 'P', 32, 32, 'P', 64, 'P'), 96, 10   # было (12, 12, 'P', 24, 24, 'P', 48, 'P'), 64: на отложенных пачках 63 ошибки вместо 77
+if os.environ.get('CELL_ARCH'):  # опыты: CELL_ARCH=16,16,P,32,32,P,64,P CELL_FC=96
+    ARCH = tuple('P' if t == 'P' else int(t) for t in os.environ['CELL_ARCH'].split(',')); FC = int(os.environ.get('CELL_FC', FC))
+SHAPES = float(os.environ.get('CELL_SHAPES', 0))  # опыты: доля 1 и 7 из MNIST, которым дорисовывают «флажок», «основание», «перекладину»
 DROP, SMOOTH = 0.3, 0.1                      # выключение нейронов перед выходом; сглаживание меток
 PRE_STEPS, PRE_BATCH, PRE_LR = 4000, 256, 0.003   # предобучение на MNIST-клетках
 EPOCHS, BATCH, LR, SYNTH = 60, 64, 0.003, 0.5     # дообучение: проходов по своим, порция, доля MNIST в порции
-DEV = torch.device('cuda' if torch.cuda.is_available() and '--cpu' not in sys.argv else 'cpu')
+# Видеокарта NVIDIA (cuda), иначе видеоядро Apple (mps, Mac на M-процессоре), иначе процессор; --cpu — всегда процессор
+DEV = torch.device('cpu' if '--cpu' in sys.argv else 'cuda' if torch.cuda.is_available()
+                   else 'mps' if torch.backends.mps.is_available() else 'cpu')
 
 def arg(name, default=None):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
@@ -51,6 +58,8 @@ def load_mnist():
                 print('Скачиваю ' + MNIST_URL + f, flush=True); urllib.request.urlretrieve(MNIST_URL + f, os.path.join(MNIST_DIR, f))
         xs.append(np.frombuffer(gzip.open(os.path.join(MNIST_DIR, fi)).read(), np.uint8, offset=16).reshape(-1, 28, 28))
         ys.append(np.frombuffer(gzip.open(os.path.join(MNIST_DIR, fl)).read(), np.uint8, offset=8))
+    if os.environ.get('CELL_ARDIS'):  # опыты: CELL_ARDIS=scratch/ardis/train.npz — добавить рукописные цифры ARDIS (28×28, как MNIST)
+        z = np.load(os.path.join(HERE, '..', os.environ['CELL_ARDIS'])); xs.append(z['X']); ys.append(z['y'].astype(np.uint8))
     return torch.from_numpy(np.concatenate(xs)).to(DEV), torch.from_numpy(np.concatenate(ys)).long().to(DEV)
 
 def affine(x, g, rot, shear, sc, shift):
@@ -62,6 +71,25 @@ def affine(x, g, rot, shear, sc, shift):
     t = -(M @ (shift * torch.tensor([2 / W, 2 / H], device=DEV)).unsqueeze(2))
     grid = Fn.affine_grid(torch.cat([M, t], 2), (n, 1, H, W), align_corners=False)
     return Fn.grid_sample(x, grid, mode='bilinear', padding_mode='zeros', align_corners=False)
+
+def strokes(x, y, g):
+    """MNIST (N,28,28) 0…1: у единиц дорисовать «флажок» и «основание», у семёрок «перекладину» — как пишут на бланках."""
+    n = len(x); r = lambda *sh: torch.rand(*sh, device=DEV, generator=g)
+    ink = (x > 0.4).float(); rows = ink.amax(2) > 0; idx = torch.arange(28, device=DEV).float()
+    top = torch.where(rows, idx, torch.full_like(idx, 99)).amin(1); bot = torch.where(rows, idx, torch.full_like(idx, -1)).amax(1)
+    cx = lambda yy: (ink[torch.arange(n), yy.long().clamp(0, 27)] * idx).sum(1) / ink[torch.arange(n), yy.long().clamp(0, 27)].sum(1).clamp(min=1)
+    ys_ = idx.view(1, 28, 1); xs_ = idx.view(1, 1, 28); out = x.clone()
+    def seg(x0, y0, x1, y1, th):  # отрезок (N) → маска (N,28,28)
+        dx, dy = (x1 - x0), (y1 - y0); L2 = (dx * dx + dy * dy).clamp(min=1e-3)
+        t = (((xs_ - x0.view(-1, 1, 1)) * dx.view(-1, 1, 1) + (ys_ - y0.view(-1, 1, 1)) * dy.view(-1, 1, 1)) / L2.view(-1, 1, 1)).clamp(0, 1)
+        d = torch.sqrt((xs_ - (x0.view(-1, 1, 1) + t * dx.view(-1, 1, 1))) ** 2 + (ys_ - (y0.view(-1, 1, 1) + t * dy.view(-1, 1, 1))) ** 2)
+        return (1 - (d - th.view(-1, 1, 1) / 2).clamp(0, 1))
+    one = (y == 1) & (r(n) < SHAPES); seven = (y == 7) & (r(n) < SHAPES)
+    xt = cx(top); L = 4 + 5 * r(n); flag = seg(xt, top, xt - L, top + L * (0.5 + 0.8 * r(n)), 1.5 + 1.0 * r(n))
+    xb = cx(bot); W2 = 3 + 3 * r(n); base = seg(xb - W2, bot, xb + W2, bot, 1.5 + 1.0 * r(n)) * (r(n) < 0.35).float().view(-1, 1, 1)
+    ym = top + (bot - top) * (0.45 + 0.2 * r(n)); xm = cx(ym); B2 = 3 + 3 * r(n); bar = seg(xm - B2, ym, xm + B2, ym, 1.5 + 1.0 * r(n))
+    out = torch.where(one.view(-1, 1, 1), torch.maximum(out, torch.maximum(flag, base)), out)
+    return torch.where(seven.view(-1, 1, 1), torch.maximum(out, bar), out)
 
 def augment(x, g):
     """Свои клетки (N,H,W): поворот, наклон, растяжение, сдвиг, бледнее или жирнее."""
@@ -127,7 +155,9 @@ class Trainer:
         torch.manual_seed(seed); s.g = torch.Generator(device=DEV).manual_seed(seed); s.MX, s.MY = load_mnist()
         net = Net().to(DEV); run(net, PRE_STEPS, PRE_LR, lambda: s.sbatch(PRE_BATCH)); s.state = {k: v.clone() for k, v in net.state_dict().items()}
     def sbatch(s, n):
-        j = torch.randint(0, len(s.MX), (n,), device=DEV, generator=s.g); return synth(s.MX[j], s.g), s.MY[j]
+        j = torch.randint(0, len(s.MX), (n,), device=DEV, generator=s.g); mx = s.MX[j]
+        if SHAPES: mx = (strokes(mx.float() / 255, s.MY[j], s.g).clamp(0, 1) * 255).to(torch.uint8)
+        return synth(mx, s.g), s.MY[j]
     def fit(s, X, Y):
         net = Net().to(DEV); net.load_state_dict(s.state); tx = torch.from_numpy(X).to(DEV); ty = torch.from_numpy(Y).long().to(DEV)
         nr = max(1, round(BATCH * (1 - SYNTH))); ns = BATCH - nr
@@ -140,14 +170,21 @@ class Trainer:
 def main():
     seed = int(arg('--seed', 42)); holdout = arg('--holdout'); t0 = time.time()
     X, Y, B = load()
+    if arg('--drop'):  # --drop batch-20[,batch-19] — пачки совсем убрать (сравнить «с новыми цифрами и без»)
+        keep = ~np.isin(B, arg('--drop').split(',')); X, Y, B = X[keep], Y[keep], B[keep]
     print(f'Устройство: {DEV}' + (f' ({torch.cuda.get_device_name(0)})' if DEV.type == 'cuda' else ''), flush=True)
     tr = Trainer(seed); print(f'Предобучение на MNIST: {PRE_STEPS} шагов  [{time.time() - t0:.0f} с]', flush=True)
     if '--all-holdouts' in sys.argv:
         ok = n = 0; out = []
-        for b in sorted(set(B)):
-            te = B == b; P = probs(tr.fit(X[~te], Y[~te]), X[te]); k = int((P.argmax(1) == Y[te]).sum()); ok += k; n += int(te.sum())
-            print(f'{b}: {k} из {int(te.sum())} ({100 * k / te.sum():.0f}%)', flush=True)
-            out += [{'b': b, 'd': int(y), 'p': [round(float(v), 5) for v in r]} for y, r in zip(Y[te], P)]
+        names = sorted(set(B)); groups = [[b] for b in names]
+        if arg('--folds'):  # быстрый режим: пачки делят на N групп поровну по числу цифр (--folds 5 — в 4 раза быстрее), группа откладывается целиком
+            groups = [[] for _ in range(int(arg('--folds')))]; load_ = [0] * len(groups)
+            for b in sorted(names, key=lambda b: -int((B == b).sum())):
+                j = load_.index(min(load_)); groups[j].append(b); load_[j] += int((B == b).sum())
+        for grp in groups:
+            te = np.isin(B, grp); P = probs(tr.fit(X[~te], Y[~te]), X[te]); k = int((P.argmax(1) == Y[te]).sum()); ok += k; n += int(te.sum())
+            print(f'{",".join(grp)}: {k} из {int(te.sum())} ({100 * k / te.sum():.0f}%)', flush=True)
+            out += [{'b': bb, 'd': int(y), 'p': [round(float(v), 5) for v in r]} for bb, y, r in zip(B[te], Y[te], P)]
         print(f'Сумма (seed {seed}): {ok} из {n} = {100 * ok / n:.1f}%  [{time.time() - t0:.0f} с]')
         if arg('--probs'): json.dump(out, open(arg('--probs'), 'w'))
         return

@@ -177,11 +177,22 @@ export function parseDetails(d: unknown): { answers: Answers; key: TicketKey } |
 }
 
 // ---------- с чего продолжить ----------
-export interface LastSource { kind: 'set' | 'custom'; id: string; title: string }
+export interface LastSource { kind: 'set' | 'custom' | 'daily'; id: string; title: string }
 export function parseLastSource(raw: string | null): LastSource | null {
   try {
     const v = JSON.parse(raw || 'null');
-    if (v && (v.kind === 'set' || v.kind === 'custom') && typeof v.id === 'string' && typeof v.title === 'string' && v.id) return { kind: v.kind, id: v.id, title: v.title };
+    if (v && (v.kind === 'set' || v.kind === 'custom' || v.kind === 'daily') && typeof v.id === 'string' && typeof v.title === 'string' && v.id) return { kind: v.kind, id: v.id, title: v.title };
   } catch { /* испорченная запись */ }
   return null;
+}
+
+// ---------- пересчёт после правки ключа ----------
+/** Новые баллы работ съёмки по ответу daily_key_save: меняются только совпавшие id, порядок прежний */
+export function applyRescored<T extends { id: string; score: number; max: number }>(done: T[], rescored: Array<{ id: string; score: number; max: number }>): T[] {
+  if (!rescored.length) return done;
+  const by = new Map(rescored.map((r) => [r.id, r]));
+  return done.map((d) => {
+    const r = by.get(d.id);
+    return r ? { ...d, score: r.score, max: r.max } : d;
+  });
 }

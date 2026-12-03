@@ -43,6 +43,8 @@ export default defineConfig(({ command }) => ({
   },
   // Тесты прав доступа (tests-db) поднимают встроенный Postgres и запускаются отдельно: npm run test:db
   test: {
+    // Общий код Edge Functions импортирует npm:-пакеты по-деноиному; в vitest они берутся из node_modules
+    alias: { 'npm:jszip@3': 'jszip' },
     exclude: ['**/node_modules/**', '**/dist/**', 'tests-db/**', '.claude/**', ...(process.env.VERCEL ? SLOW_TESTS : [])],
     // Сборка на Vercel запускает тесты на медленном сервере: тесты распознавания бланков там не укладываются в 5 секунд
     testTimeout: 60000,

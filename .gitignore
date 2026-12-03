@@ -88,3 +88,4 @@ supabase/sql/game_pack_chemistry.sql
 /task.md
 /Билеты без сайта/
 .superpowers/
+scripts/.pulled-digit-ids.json
