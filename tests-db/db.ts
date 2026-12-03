@@ -57,6 +57,7 @@ export const SCHEMA_FILES = [
   'question_usage_counter.sql',
   'update_batch_questions.sql',
   'omr_checks.sql',
+  'daily_tests.sql',
   'omr_digit_samples.sql',
   'clinic_class.sql',
   'clinic_class_v2.sql',
@@ -70,6 +71,7 @@ export const SCHEMA_FILES = [
   'perf_round1.sql',
   'exam_links.sql',
   'site_tips.sql',
+  'stale_batches.sql',
 ];
 
 /** Файлы с данными, а не со схемой: в тестовую базу не применяются */

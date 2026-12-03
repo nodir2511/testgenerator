@@ -143,8 +143,11 @@ export async function deliverBatch(opts: {
   /** Билеты в порядке номеров; question_snapshot — как хранится в ticket_questions */
   tickets: Array<{ ticketNumber: number; questions: Array<{ question_snapshot: any }> }>;
   lang: Lang;
+  /** Что отправлять: только билеты, только ключ или всё вместе (по умолчанию) */
+  parts?: 'tickets' | 'key' | 'both';
 }): Promise<{ missingAnswers: number; keySent: boolean }> {
   const { sb, botToken, chat, title, subjectId, chapterIds, topicIds, tickets, lang } = opts;
+  const parts = opts.parts ?? 'both';
   const sel: Selection = { subjectId, chapterIds, topicIds };
   const [{ data: subj }, infos] = await Promise.all([
     sb.from('subjects').select('name').eq('id', subjectId).maybeSingle(),
@@ -156,7 +159,7 @@ export async function deliverBatch(opts: {
   const files: Array<{ name: string; data: Uint8Array }> = [];
   // Английский — один язык: файлы «Variant N.docx», без папок и пометок RU/TJ
   const english = isEnglishSubject(subjectName);
-  for (const t of shaped) {
+  for (const t of parts === 'key' ? [] : shaped) {
     if (english) {
       files.push({ name: `Variant ${t.ticket_number}.docx`, data: await bytes(await buildSingleTicketBlob(title, t, subjectName, false)) });
       continue;
@@ -170,7 +173,8 @@ export async function deliverBatch(opts: {
   let keySent = false;
   let key: { data: Uint8Array; name: string; note: string } | null = null;
   const kind = keyKindOf(subjectName);
-  if (kind) {
+  if (parts === 'key' && !kind) throw new Error('Для этого предмета нет шаблона ключа');
+  if (kind && parts !== 'tickets') {
     try {
       const tpl = Uint8Array.from(atob(KEY_TEMPLATES[keyTemplateName(kind, shaped)]), (c) => c.charCodeAt(0));
       const { bytes: kbytes, stats } = await buildAnswerKeyDocx(tpl, shaped, title.trim() || null);
@@ -184,9 +188,11 @@ export async function deliverBatch(opts: {
         ].filter(Boolean).join(' '),
       };
     } catch (e) {
+      if (parts === 'key') throw e;
       console.error('answer key failed', e);
     }
   }
+  if (parts === 'key' && !key) throw new Error('Не удалось собрать ключ');
 
   const langLabel = english ? 'English' : lang === 'both' ? 'RU + TJ (Двуязычные)' : (lang === 'tg' ? 'Тоҷикӣ' : 'Русский');
   const qCount = tickets[0]?.questions?.length ?? 0;
@@ -197,13 +203,16 @@ export async function deliverBatch(opts: {
     `👥 <b>Вариантов:</b> ${tickets.length} параллельных билетов`,
     `❓ <b>Вопросов в билете:</b> ${qCount} шт.`,
     `🌐 <b>Язык:</b> ${langLabel}`,
-    key ? `🔑 <b>Ключи ответов:</b> включены в архив` : '',
+    key && parts === 'both' ? `🔑 <b>Ключи ответов:</b> включены в архив` : '',
     key?.note ? `⚠️ ${escapeHtml(key.note)}` : '',
     `━━━━━━━━━━━━━━━━━━━━`,
     `✨ Готово к печати и проведению экзамена`
   ].filter(Boolean).join('\n');
 
-  if (files.length === 1 && !key) {
+  if (parts === 'key' && key) {
+    await sendDocument(botToken, chat, key.data, key.name, caption);
+    keySent = true;
+  } else if (files.length === 1 && !key) {
     await sendDocument(botToken, chat, files[0].data, files[0].name, caption);
   } else {
     const zip = new JSZip();
@@ -222,6 +231,7 @@ export async function resendBatch(opts: { sb: any; botToken: string; chat: numbe
   const { sb, botToken, chat, user, batchId } = opts;
   const { data: batch } = await sb.from('ticket_batches').select('id, title, subject_id, created_by, generation_params').eq('id', batchId).maybeSingle();
   if (!batch || batch.created_by !== user.id || batch.generation_params?.source === 'cluster') throw new Error('Набор не найден');
+  await sb.from('ticket_batches').update({ last_used_at: new Date().toISOString() }).eq('id', batchId).lt('last_used_at', new Date(Date.now() - 3600_000).toISOString()); // автоочистка забытых наборов
   const { data: rows, error } = await sb.from('tickets')
     .select('ticket_number, questions:ticket_questions(order_index, question_snapshot)')
     .eq('batch_id', batchId).order('ticket_number');

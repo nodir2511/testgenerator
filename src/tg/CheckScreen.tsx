@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChartNoAxesColumn, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleX, ClipboardList, Download, Hash, KeyRound, Play, RotateCcw, X } from 'lucide-react';
+import { CalendarCheck, ChartNoAxesColumn, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, CircleX, ClipboardList, Download, Hash, KeyRound, ListChecks, Pencil, Play, RotateCcw, X } from 'lucide-react';
 import { blankFor, type Composition, type TicketKey } from '../../supabase/functions/_shared/omrScore';
 import { exportOmrChecksToExcel } from '../lib/omr/exportExcel';
 import { collectEnabled, setCollectEnabled } from '../lib/omr/model';
 import { fingerprint } from './check/autosnap';
 import { DebugPicture, QueueCapture, RefCapture, type Item } from './check/capture';
 import { CustomEdit, CustomList, type CustomKey } from './check/CustomKeys';
+import { DailyCatalog, DailyKeyEdit, DailyTest, dailyPathUp, type DailyMeta, type DailyPath } from './check/Daily';
+import { DailyStats } from './check/DailyStats';
 import { DigitsAdmin } from './check/DigitsAdmin';
 import { cloudAvailable, loadCloudKeys, mergeKeys, removeCloudKey, saveCloudKey } from './check/keySync';
 import { SheetPhoto } from './check/pictures';
 import type { Sheet } from '../lib/omr/process';
 import { RefReview, Review, digitModel, type Draft, type KeySource, type Saved } from './check/Review';
 import { ResultDetail, Results, type Api } from './check/Results';
-import { compText, count, nextReady, parseLastSource, queueNote, queueStatus, type LastSource, type Ok, type SavedCheck } from './check/logic';
+import { applyRescored, compText, count, nextReady, parseLastSource, queueNote, queueStatus, type LastSource, type Ok, type SavedCheck } from './check/logic';
 import { savedTitle } from './check/session';
 import { confirmDialog, hasNativeBack, useBack, useClosingGuard } from './check/telegram';
 import './check/check.css';
@@ -36,6 +38,10 @@ type View =
   | { name: 'home' }
   | { name: 'sets' }
   | { name: 'custom' }
+  | { name: 'daily'; path?: DailyPath }
+  | { name: 'dailyTest'; id: string; meta?: DailyMeta; from?: DailyPath }
+  | { name: 'dailyKey'; testId: string; src?: KeySource }
+  | { name: 'dailyStats'; sessionId: string; from?: KeySource }
   | { name: 'customEdit'; id: string; variant?: number }
   | { name: 'scan'; src: KeySource }
   | { name: 'review'; src: KeySource; itemId: number }
@@ -149,7 +155,15 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
     } catch (e) { fail(e); } finally { setBusy(false); }
   }
   const lastCustom = last?.kind === 'custom' ? custom.find((c) => c.id === last.id && Object.keys(c.keys).length) : undefined;
-  const canContinue = last && (last.kind === 'set' || lastCustom);
+  const canContinue = last && (last.kind === 'set' || last.kind === 'daily' || lastCustom);
+  // Экран ежедневного теста, с которого начата съёмка: выход из съёмки возвращает туда с той же подписью
+  const dailyFrom = useRef<Extract<View, { name: 'dailyTest' }> | null>(null);
+  const openDaily = (id: string) => go({ name: 'dailyTest', id });
+  const continueLast = () => {
+    if (lastCustom) return scanCustom(lastCustom);
+    if (last!.kind === 'daily') return openDaily(last!.id);
+    void openSet(last!.id, 'home');
+  };
 
   async function back() {
     if (view.name === 'home') return onExit();
@@ -157,6 +171,21 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
     if (view.name === 'refReview') return go({ name: 'refScan', custom: view.custom });
     if (view.name === 'refScan') return go({ name: 'customEdit', id: view.custom });
     if (view.name === 'result') return go(view.from ? { name: 'scan', src: view.from } : { name: 'results' });
+    if (view.name === 'daily') {
+      const up = dailyPathUp(view.path ?? {});
+      return go(up ? { name: 'daily', path: up } : { name: 'home' });
+    }
+    if (view.name === 'dailyTest') return go({ name: 'daily', path: view.from });
+    if (view.name === 'dailyKey') {
+      if (editDirty.current && !(await confirmDialog('Ключ не сохранён. Выйти и потерять правки?'))) return;
+      if (view.src?.sessionId) return go({ name: 'scan', src: view.src });
+      const d = dailyFrom.current;
+      return go(d && d.id === view.testId ? d : { name: 'dailyTest', id: view.testId });
+    }
+    if (view.name === 'dailyStats') {
+      if (view.from) return go({ name: 'scan', src: view.from });
+      return go(dailyFrom.current ?? { name: 'daily' });
+    }
     if (view.name === 'customEdit') {
       if (editDirty.current && !(await confirmDialog('Ключ не записан. Выйти и потерять правки?'))) return;
       return go({ name: 'custom' });
@@ -166,6 +195,10 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
       if (queue.length && !(await confirmDialog(`В стопке ${count(queue.length, 'несохранённый снимок', 'несохранённых снимка', 'несохранённых снимков')}. Выйти и потерять?`))) return;
       setQueue([]);
       scanKey.current++;
+      if (view.src.kind === 'daily') {
+        const d = dailyFrom.current;
+        return go(d && d.id === view.src.dailyTestId ? d : { name: 'dailyTest', id: view.src.id });
+      }
       return go(view.src.kind === 'set' ? { name: 'sets' } : { name: 'custom' });
     }
     go({ name: 'home' });
@@ -201,10 +234,11 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
           <h1>Проверка работ</h1>
           <p className="ck-p">Снимите заполненный бланк — приложение прочитает отметки и посчитает балл.</p>
           {canContinue && (
-            <button className="tg-btn-primary ck-continue" disabled={busy} onClick={() => (lastCustom ? scanCustom(lastCustom) : void openSet(last!.id, 'home'))}>
+            <button className="tg-btn-primary ck-continue" disabled={busy} onClick={continueLast}>
               <Play size={18} aria-hidden="true" /><span>{busy ? 'Открываю…' : `Продолжить: ${lastCustom?.name ?? last!.title}`}</span>
             </button>
           )}
+          <button className="tg-row" onClick={() => go({ name: 'daily' })}><span className="ck-leading"><CalendarCheck size={22} aria-hidden="true" /></span><span className="tg-grow"><b>Ежедневные тесты</b><span className="ck-sub">готовый ключ по предмету и разделу</span></span><ChevronRight size={20} className="tg-chev" aria-hidden="true" /></button>
           <button className="tg-row" onClick={() => go({ name: 'sets' })}><span className="ck-leading"><ClipboardList size={22} aria-hidden="true" /></span><span className="tg-grow"><b>По набору билетов</b><span className="ck-sub">ключ уже есть в созданном наборе</span></span><ChevronRight size={20} className="tg-chev" aria-hidden="true" /></button>
           <button className="tg-row" onClick={() => go({ name: 'custom' })}><span className="ck-leading"><KeyRound size={22} aria-hidden="true" /></span><span className="tg-grow"><b>По своему ключу</b><span className="ck-sub">ввести ответы или снять эталонный бланк</span></span><ChevronRight size={20} className="tg-chev" aria-hidden="true" /></button>
           <button className="tg-row" onClick={() => go({ name: 'results' })}><span className="ck-leading"><ChartNoAxesColumn size={22} aria-hidden="true" /></span><span className="tg-grow"><b>Результаты</b><span className="ck-sub">сохранённые работы и выгрузка в Excel</span></span><ChevronRight size={20} className="tg-chev" aria-hidden="true" /></button>
@@ -237,6 +271,54 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
           <p className="ck-p" style={{ marginTop: 14 }}>Бланки есть для составов 18/2/7, 20/4/2 и 8/2/2 (тесты, соответствия, открытые).</p>
         </>
       )}
+
+      {view.name === 'daily' && (
+        <DailyCatalog
+          api={api}
+          path={view.path}
+          onPath={(path) => go({ name: 'daily', path })}
+          onOpen={(id, meta) => go({ name: 'dailyTest', id, meta, from: view.path })}
+          onError={fail}
+        />
+      )}
+
+      {view.name === 'dailyTest' && (
+        <DailyTest
+          key={view.id}
+          api={api}
+          testId={view.id}
+          meta={view.meta}
+          onCheck={(src) => { dailyFrom.current = view; startScan(src); }}
+          onEditKey={(src) => { dailyFrom.current = view; go({ name: 'dailyKey', testId: view.id, src }); }}
+          onOpenSession={(sessionId) => { dailyFrom.current = view; go({ name: 'dailyStats', sessionId }); }}
+          onSent={(text) => { haptic('ok'); setToast({ text }); }}
+          onError={fail}
+        />
+      )}
+
+      {view.name === 'dailyKey' && (
+        <DailyKeyEdit
+          key={view.testId}
+          api={api}
+          testId={view.testId}
+          src={view.src}
+          done={done}
+          onDirty={(d) => { editDirty.current = d; }}
+          onSaved={(n, res) => {
+            const src = view.src;
+            if (src?.sessionId) {
+              // Съёмка дальше считает по новому ключу; баллы её работ — пересчитанные сервером
+              src.keys = res.keys;
+              setDone((d) => applyRescored(d, res.rescored));
+            }
+            haptic('ok');
+            setToast({ text: `Ключ варианта ${n} сохранён` });
+          }}
+          onError={fail}
+        />
+      )}
+
+      {view.name === 'dailyStats' && <DailyStats key={`${view.sessionId}-${done.length}`} api={api} sessionId={view.sessionId} onError={fail} />}
 
       {view.name === 'custom' && (
         <CustomList
@@ -279,7 +361,9 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
         const sameScan = () => scanKey.current === key;
         return (
           <div className={ready.length ? 'ck-withdock' : ''}>
-            <h1>{src.title}</h1>
+            {src.kind === 'daily' && src.canEdit
+              ? <div className="ck-head"><h1>{src.title}</h1><button className="ck-text" onClick={() => go({ name: 'dailyKey', testId: src.dailyTestId ?? src.id, src })}><Pencil size={18} aria-hidden="true" />Изменить ключ</button></div>
+              : <h1>{src.title}</h1>}
             <p className="ck-p">{compText(src.comp)}. Ключ есть для вариантов: {Object.keys(src.keys).sort((a, b) => Number(a) - Number(b)).join(', ') || 'нет'}.</p>
             <QueueCapture
               api={api}
@@ -313,6 +397,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
                     </button>
                   ))}
                 </div>
+                {src.kind === 'daily' && src.sessionId && <button className="tg-btn-secondary" style={{ marginTop: 10 }} onClick={() => go({ name: 'dailyStats', sessionId: src.sessionId!, from: src })}><ListChecks size={18} aria-hidden="true" />Разбор по вопросам</button>}
                 <button className="tg-btn-secondary" style={{ marginTop: 10 }} onClick={() => void exportOmrChecksToExcel(done.map((d) => ({ student: d.student || (d.n ? savedTitle(d) : ''), score: d.score, max_score: d.max, ticket_number: d.ticket, created_at: d.createdAt })), src.title).catch(() => fail(new Error('Не удалось сохранить файл Excel. Попробуйте ещё раз.')))}><Download size={18} aria-hidden="true" />Скачать в Excel</button>
               </>
             )}

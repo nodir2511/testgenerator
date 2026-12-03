@@ -150,8 +150,9 @@ export function footText(s: Session): { text: string; id: string } | null {
 /** Снимок, который пропадёт, если закрыть камеру сейчас: сохранить не удалось */
 export const unsaved = (s: Session): boolean => s.phase === 'failed';
 
-/** Тело запроса check_save — одно для камеры и для экрана проверки. Ключ уходит только у своего ключа: у набора сервер берёт его из базы */
-export function savePayload(src: Pick<KeySource, 'kind' | 'batchId' | 'comp' | 'keys'>, layout: string, ticket: number, answers: Answers, student = ''): Record<string, unknown> {
+/** Тело запроса check_save — одно для камеры и для экрана проверки. Ключ уходит только у своего ключа: у набора и ежедневного теста сервер берёт его из базы */
+export function savePayload(src: Pick<KeySource, 'kind' | 'batchId' | 'comp' | 'keys' | 'dailyTestId' | 'sessionId'>, layout: string, ticket: number, answers: Answers, student = ''): Record<string, unknown> {
+  if (src.kind === 'daily') return { dailyTestId: src.dailyTestId, sessionId: src.sessionId, ticketNumber: ticket, comp: src.comp, layout, student, answers };
   return { batchId: src.batchId, ticketNumber: ticket, comp: src.comp, layout, student, answers, ...(src.kind === 'custom' ? { key: src.keys[ticket] } : {}) };
 }
 

@@ -51,16 +51,20 @@ export function CustomList({ list, note, onOpen, onCreate }: { list: CustomKey[]
   );
 }
 
-export function CustomEdit({ c, startVariant, onDirty, onSave, onRemove, onScan, onDelete, onUse }: {
+/** mode 'daily' — ключ ежедневного теста: только выбор варианта, сетка и «Сохранить» (без эталонного бланка, удаления и проверки) */
+export function CustomEdit({ c, startVariant, mode = 'custom', onDirty, onSave, onRemove, onScan, onDelete, onUse }: {
   c: CustomKey;
   startVariant?: number;
+  mode?: 'custom' | 'daily';
   onDirty: (dirty: boolean) => void;
-  onSave: (n: number, key: TicketKey) => void;
-  onRemove: (n: number) => void;
-  onScan: (from: 'camera' | 'gallery') => void;
-  onDelete: () => void;
-  onUse: () => void;
+  onSave: (n: number, key: TicketKey) => void | Promise<unknown>;
+  onRemove?: (n: number) => void;
+  onScan?: (from: 'camera' | 'gallery') => void;
+  onDelete?: () => void;
+  onUse?: () => void;
 }) {
+  const daily = mode === 'daily';
+  const [saving, setSaving] = useState(false);
   const [n, setN] = useState(String(startVariant ?? 1));
   const saved = c.keys[Number(n)];
   const [a, setA] = useState<Answers>(() => (saved ? answersOfKey(saved) : emptyAnswers(c.comp)));
@@ -73,6 +77,8 @@ export function CustomEdit({ c, startVariant, onDirty, onSave, onRemove, onScan,
     setErr('');
   }, [n, c.keys, c.comp]);
   const have = Object.keys(c.keys).map(Number);
+  // У ежедневного теста варианты — те, что есть в тесте
+  const variants = daily ? [...have].sort((x, y) => x - y).map(String) : VARIANTS;
   const missing = missingCount(a);
   const dirty = JSON.stringify(a) !== JSON.stringify(saved ? answersOfKey(saved) : emptyAnswers(c.comp));
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -90,18 +96,22 @@ export function CustomEdit({ c, startVariant, onDirty, onSave, onRemove, onScan,
       <div className="ck-card">
         <b>Вариант</b>
         <div className="tg-chips">
-          {VARIANTS.map((v) => <button key={v} className={`tg-chip ${n === v ? 'on' : ''}`} aria-pressed={n === v} onClick={() => void pick(v)}>{v}{have.includes(Number(v)) ? ' ✓' : ''}</button>)}
+          {variants.map((v) => <button key={v} className={`tg-chip ${n === v ? 'on' : ''}`} aria-pressed={n === v} onClick={() => void pick(v)}>{v}{!daily && have.includes(Number(v)) ? ' ✓' : ''}</button>)}
         </div>
       </div>
-      <h2 className="ck-section">Взять с эталонного бланка</h2>
-      <p className="ck-p">Заполните бланк верными ответами, отметьте вариант и снимите его. Номер варианта прочитается с бланка.</p>
-      <div className="ck-pair">
-        <button className="tg-btn-secondary" onClick={() => onScan('camera')}><Camera size={18} aria-hidden="true" />Снять</button>
-        <button className="tg-btn-secondary" onClick={() => onScan('gallery')}><ImageIcon size={18} aria-hidden="true" />Из галереи</button>
-      </div>
+      {!daily && (
+        <>
+          <h2 className="ck-section">Взять с эталонного бланка</h2>
+          <p className="ck-p">Заполните бланк верными ответами, отметьте вариант и снимите его. Номер варианта прочитается с бланка.</p>
+          <div className="ck-pair">
+            <button className="tg-btn-secondary" onClick={() => onScan?.('camera')}><Camera size={18} aria-hidden="true" />Снять</button>
+            <button className="tg-btn-secondary" onClick={() => onScan?.('gallery')}><ImageIcon size={18} aria-hidden="true" />Из галереи</button>
+          </div>
+        </>
+      )}
       <h2 className="ck-section">Ответы варианта {n}<small>{missing ? `не заполнено: ${missing}` : 'заполнено'}</small></h2>
       <div className="ck-card"><SheetGrid comp={c.comp} answers={a} onChange={setA} openMax={openCells(c.layouts)} /></div>
-      <details className="ck-card">
+      {!daily && <details className="ck-card">
         <summary style={{ fontWeight: 600, minHeight: 28 }}>Вставить текстом</summary>
         <label className="tg-field" style={{ marginTop: 10 }}><span>Тесты: {c.comp.test} букв подряд</span><input value={t.tests} autoCapitalize="characters" onChange={(e) => setT({ ...t, tests: e.target.value })} placeholder="ABCDABCD…" /></label>
         {c.comp.matching > 0 && <label className="tg-field"><span>Соответствия: {c.comp.matching} группы по 4 цифры от 1 до 5</span><input value={t.matching} onChange={(e) => setT({ ...t, matching: e.target.value })} placeholder="3124 2541" /></label>}
@@ -113,13 +123,18 @@ export function CustomEdit({ c, startVariant, onDirty, onSave, onRemove, onScan,
           setErr('');
           setA(answersOfKey(r.value));
         }}>Перенести в сетку</button>
-      </details>
-      {saved && <button className="ck-text danger" onClick={() => void confirmDialog(`Удалить ключ варианта ${n}?`).then((ok) => { if (ok) onRemove(Number(n)); })}><Trash2 size={18} aria-hidden="true" />Удалить ключ варианта {n}</button>}
-      <button className="ck-text danger" onClick={() => void confirmDialog(`Удалить «${c.name}» со всеми вариантами?`).then((ok) => { if (ok) onDelete(); })}><Trash2 size={18} aria-hidden="true" />Удалить весь ключ</button>
+      </details>}
+      {!daily && saved && <button className="ck-text danger" onClick={() => void confirmDialog(`Удалить ключ варианта ${n}?`).then((ok) => { if (ok) onRemove?.(Number(n)); })}><Trash2 size={18} aria-hidden="true" />Удалить ключ варианта {n}</button>}
+      {!daily && <button className="ck-text danger" onClick={() => void confirmDialog(`Удалить «${c.name}» со всеми вариантами?`).then((ok) => { if (ok) onDelete?.(); })}><Trash2 size={18} aria-hidden="true" />Удалить весь ключ</button>}
       <div className="ck-dock"><div className="ck-dock-in">
-        {dirty || !have.length
+        {daily
+          ? <button className="tg-btn-primary wide" disabled={!dirty || missing > 0 || saving} onClick={() => {
+            setSaving(true);
+            void Promise.resolve(onSave(Number(n), keyFromAnswers(a, c.comp))).finally(() => setSaving(false));
+          }}>{saving ? 'Сохраняю…' : missing ? `Осталось заполнить: ${missing}` : 'Сохранить'}</button>
+          : dirty || !have.length
           ? <button className="tg-btn-primary wide" disabled={missing > 0} onClick={() => onSave(Number(n), keyFromAnswers(a, c.comp))}>{missing ? `Осталось заполнить: ${missing}` : `Записать ключ варианта ${n}`}</button>
-          : <button className="tg-btn-primary wide" onClick={onUse}>Проверять работы</button>}
+          : <button className="tg-btn-primary wide" onClick={() => onUse?.()}>Проверять работы</button>}
       </div></div>
     </>
   );

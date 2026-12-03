@@ -1,5 +1,6 @@
 // Работа с базой при замене вопросов в готовом наборе: загрузка мест, пула и запись изменений.
 import { supabase } from './supabase';
+import { markBatchUsed } from './batchUsage';
 import { loadLightPool, QUESTION_FULL_SELECT } from '../../supabase/functions/_shared/pool';
 import type { Slot, QType, PoolQ, RowChange } from './questionSwap';
 
@@ -16,6 +17,7 @@ export interface BatchSlots { tickets: EditTicket[]; slots: Slot[] }
 
 /** Билеты набора с идентификаторами мест и темами вопросов */
 export async function fetchBatchSlots(batchId: string): Promise<BatchSlots> {
+  markBatchUsed(batchId);
   const { data, error } = await supabase
     .from('tickets')
     .select('id, ticket_number, questions:ticket_questions(id, order_index, question_id, question_snapshot)')

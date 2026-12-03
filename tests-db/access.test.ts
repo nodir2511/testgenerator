@@ -1165,4 +1165,119 @@ describe('подсказки «А вы знали?» (site_tips.sql)', () => {
     const err = await as(db.admin, null, (q) => rejected(q, 'select * from public.next_site_tips()'));
     expect(err).toMatch(/permission denied/);
   });
+
+  describe('автоочистка забытых наборов', () => {
+    const old = (q: Q, id: string, usedDaysAgo: number) =>
+      q(`update public.ticket_batches set created_at = now() - interval '20 days', last_used_at = now() - make_interval(days => $2) where id = $1`, [id, usedDaysAgo]);
+    const left = async (q: Q, idList: string[]) =>
+      (await q('select id from public.ticket_batches where id = any($1::uuid[])', [idList])).map((r) => r.id).sort();
+
+    it('удаляет только старые, не использованные, без запусков классу, проверок работ и кластера', async () => {
+      const res = await as(db.admin, s.users.owner, async (q) => {
+        const forgotten = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        const fresh = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        const usedLately = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        const withExam = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        const withCheck = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        await q('select * from public.exam_link_create($1)', [withExam]);
+        const cluster = (await saveBatch(q, s.subjects.chem, s.questions.chem, { source: 'cluster' })).batch.id;
+        await q('reset role');
+        await q('insert into public.omr_checks (user_id, batch_id, ticket_number, layout, score, max_score, details) values ($1, $2, 1, $3, 1, 1, $4::jsonb)',
+          [s.users.owner, withCheck, 'chemphys-12', '{}']);
+        await old(q, forgotten, 16);
+        await old(q, usedLately, 3);
+        await old(q, withExam, 16);
+        await old(q, withCheck, 16);
+        await old(q, cluster, 16);
+        await q("update public.ticket_batches set created_at = now() - interval '2 days' where id = $1", [fresh]);
+        const all = [forgotten, fresh, usedLately, withExam, withCheck, cluster];
+        const dry = (await q('select id from public.stale_ticket_batches(15)')).map((r) => r.id);
+        const deleted = (await q('select public.cleanup_stale_ticket_batches(15, 200) as n'))[0].n;
+        const rows = (await q("select count(*)::int as n from public.ticket_questions tq join public.tickets t on t.id = tq.ticket_id where t.batch_id = $1", [forgotten]))[0].n;
+        const audit = (await q("select details from public.audit_logs where action = 'stale_batches_cleanup'"))[0]?.details;
+        return { forgotten, dry, deleted, kept: await left(q, all), all, rows, audit };
+      });
+      expect(res.dry).toEqual([res.forgotten]);
+      expect(res.deleted).toBe(1);
+      expect(res.kept).toEqual(res.all.filter((id) => id !== res.forgotten).sort());
+      expect(res.rows).toBe(0);
+      expect(res.audit).toMatchObject({ deleted_batches: 1, days: 15 });
+    });
+
+    it('срок меньше 15 дней не принимает и обычным пользователям не доступна', async () => {
+      const res = await as(db.admin, s.users.owner, async (q) => {
+        const owner = await rejected(q, 'select public.cleanup_stale_ticket_batches(15, 200)');
+        await q('reset role');
+        const days = await rejected(q, 'select public.cleanup_stale_ticket_batches(14, 200)');
+        return { owner, days };
+      });
+      expect(res.owner).toMatch(/permission denied/);
+      expect(res.days).toMatch(/15 дней/);
+    });
+
+    it('touch_ticket_batch: автор и главный админ отмечают набор, другой преподаватель — нет, чаще раза в час — нет', async () => {
+      const res = await as(db.admin, s.users.teacher, async (q) => {
+        const id = (await saveBatch(q, s.subjects.chem, s.questions.chem)).batch.id;
+        const used = async () => {
+          await q('reset role');
+          const v = (await q("select extract(epoch from now() - last_used_at)::int as age_s from public.ticket_batches where id = $1", [id]))[0].age_s;
+          return v;
+        };
+        const setAge = async (d: number) => { await q('reset role'); await q('update public.ticket_batches set last_used_at = now() - make_interval(days => $2) where id = $1', [id, d]); };
+        await setAge(10);
+        await switchUser(q, s.users.admin);
+        await q('select public.touch_ticket_batch($1)', [id]);
+        const byForeign = await used();
+        await switchUser(q, s.users.teacher);
+        await q('select public.touch_ticket_batch($1)', [id]);
+        const byAuthor = await used();
+        await setAge(0);
+        await q("update public.ticket_batches set last_used_at = now() - interval '10 minutes' where id = $1", [id]);
+        await switchUser(q, s.users.teacher);
+        await q('select public.touch_ticket_batch($1)', [id]);
+        const throttled = await used();
+        await setAge(10);
+        await switchUser(q, s.users.owner);
+        await q('select public.touch_ticket_batch($1)', [id]);
+        const byOwner = await used();
+        return { byForeign, byAuthor, throttled, byOwner };
+      });
+      expect(res.byForeign).toBeGreaterThan(9 * 86400);
+      expect(res.byAuthor).toBeLessThan(60);
+      expect(res.throttled).toBeGreaterThanOrEqual(600);
+      expect(res.byOwner).toBeLessThan(60);
+    });
+  });
+});
+
+describe('ежедневные тесты', () => {
+  it('таблицы ежедневных тестов закрыты для входа с сайта', async () => {
+    for (const user of [s.users.admin, s.users.teacher]) {
+      for (const table of ['daily_tests', 'daily_test_items']) {
+        const err = await as(db.admin, user, (q) => rejected(q, `select * from public.${table}`));
+        expect(err).toMatch(/permission denied/);
+      }
+    }
+  });
+  it('у omr_checks есть колонки ежедневного теста', async () => {
+    const rows = await db.admin.query(
+      "select column_name from information_schema.columns where table_name = 'omr_checks' and column_name in ('daily_test_id', 'daily_session')");
+    expect(rows.rows).toHaveLength(2);
+  });
+  it('состав и вариант проверяются базой', async () => {
+    const res = await as(db.admin, s.users.admin, async (q) => {
+      await q('reset role');
+      const bad = await rejected(q,
+        `insert into public.daily_tests (subject_id, group_kind, section, title, comp)
+         values ($1, 'other', 'Раздел', 'Тест', '{}'::jsonb)`, [s.subjects.chem]);
+      const t = (await q(
+        `insert into public.daily_tests (subject_id, group_kind, section, title, comp)
+         values ($1, 'standard', 'Раздел', 'Тест', '{}'::jsonb) returning id`, [s.subjects.chem]))[0].id;
+      const badVariant = await rejected(q,
+        `insert into public.daily_test_items (test_id, variant, position, snapshot) values ($1, 5, 1, '{}'::jsonb)`, [t]);
+      return { bad, badVariant };
+    });
+    expect(res.bad).toMatch(/check constraint/);
+    expect(res.badVariant).toMatch(/check constraint/);
+  });
 });

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
+import { markBatchUsed } from '../lib/batchUsage';
 import { assertRowsChanged, notifyError, notifyInfo, withUndo } from '../lib/errors';
 import { Subject } from '../types/database';
 import { useAuth } from '../hooks/useAuth';
@@ -60,6 +61,7 @@ const subjectAccent = (name?: string) => {
 // Варианты набора с вопросами — грузятся, только когда нужны (раскрыли карточку или скачивают)
 const ticketsQueryKey = (batchId: string) => ['batch_tickets', batchId];
 async function fetchBatchTickets(batch: any) {
+  markBatchUsed(batch.id);
   const { data, error } = await supabase
     .from('tickets')
     .select('id, ticket_number, created_at, questions:ticket_questions(id, order_index, question_snapshot)')

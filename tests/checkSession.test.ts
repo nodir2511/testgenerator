@@ -132,6 +132,8 @@ describe('съёмка в камере: что делать со снимком'
     expect(savePayload({ kind: 'set', batchId: 'b1', comp, keys: { 2: key } }, 'chem', 2, answers)).toEqual({ batchId: 'b1', ticketNumber: 2, comp, layout: 'chem', student: '', answers });
     expect(savePayload({ kind: 'custom', comp, keys: { 2: key } }, 'chem', 2, answers)).toMatchObject({ key, ticketNumber: 2, student: '' });
     expect(savePayload({ kind: 'set', batchId: 'b1', comp, keys: { 2: key } }, 'chem', 2, answers, 'Каримов')).toMatchObject({ student: 'Каримов' });
+    // Ежедневный тест: ключ сервер берёт из теста, у работы — тест и съёмка
+    expect(savePayload({ kind: 'daily', dailyTestId: 't', sessionId: 's', comp, keys: { 2: key } }, 'chemphys', 2, answers)).toEqual({ dailyTestId: 't', sessionId: 's', ticketNumber: 2, comp, layout: 'chemphys', student: '', answers });
   });
 
   it('название работы в итоге', () => {

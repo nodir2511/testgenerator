@@ -2,6 +2,7 @@
 import { boxToPix, pixFromBase64, pixToBase64 } from './digits';
 import { DigitKnn, bootstrapKnn, type DigitSample } from './knn';
 import { predictDigitNnBox } from './digitNn';
+import { CELL_NN_CONFIG } from './cellWeights.generated';
 import type { OmrResult } from './types';
 
 type Open = Extract<OmrResult, { ok: true }>['open'][number];
@@ -70,8 +71,18 @@ export function guessOpen(knn: DigitKnn | null, o: Open): OpenHint | null {
  * Картинки цифр с метками для сбора. Метка — число, которое подтвердил проверяющий.
  * Если цифры подставлены подсказкой и не правились, берём только те, в которых подсказка была уверена.
  */
-export function collectSamples(open: Open[], typed: string[], hints: Array<OpenHint | null>): Array<{ d: number; px: string }> {
-  const out: Array<{ d: number; px: string }> = [];
+export interface DigitSampleOut {
+  d: number;
+  /** 14×14 для подсказок (kNN) */
+  px: string;
+  /** Серая вырезка клетки 28×32 для обучения основной сети (base64); нет, если фото не дало серой вырезки */
+  g?: string;
+  /** Сеть назвала другую цифру, а учитель исправил */
+  w?: boolean;
+}
+
+export function collectSamples(open: Open[], typed: string[], hints: Array<OpenHint | null>): DigitSampleOut[] {
+  const out: DigitSampleOut[] = [];
   open.forEach((o, i) => {
     const boxes = o.boxes.filter((b) => b.hasDigit);
     const text = (typed[i] ?? '').trim();
@@ -79,7 +90,11 @@ export function collectSamples(open: Open[], typed: string[], hints: Array<OpenH
     const h = hints[i];
     boxes.forEach((b, j) => {
       if (h && h.digits[j] && h.text === text && h.digits[j].unsure) return; // принято подсказкой «с сомнением» — не берём
-      out.push({ d: Number(text[j]), px: pixToBase64(boxToPix(b)) });
+      const d = Number(text[j]);
+      const s: DigitSampleOut = { d, px: pixToBase64(boxToPix(b)) };
+      if (b.gray && b.gray.length === CELL_NN_CONFIG.w * CELL_NN_CONFIG.h) s.g = pixToBase64(b.gray);
+      if (h?.digits[j] && h.digits[j].digit !== d) s.w = true;
+      out.push(s);
     });
   });
   return out;
