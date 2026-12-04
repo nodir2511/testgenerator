@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canEditDailyKey, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../supabase/functions/_shared/dailyTests';
+import { canEditDailyKey, dailyGroups, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../supabase/functions/_shared/dailyTests';
 import type { Answers, TicketKey } from '../supabase/functions/_shared/omrScore';
 
 let uid = 0;
@@ -122,5 +122,40 @@ describe('dailyStats', () => {
     ], items(1, ['q1', 'q2', 'q3', 'q4', 'q5']));
     expect(rows.find((r) => r.questionId === 'q4')).toMatchObject({ answered: 1, wrong: 1, topWrong: '1·34' });
     expect(rows.find((r) => r.questionId === 'q5')).toMatchObject({ answered: 1, wrong: 1, topWrong: '7' });
+  });
+});
+
+describe('dailyGroups: каталог предмета', () => {
+  const comp = { test: 8, matching: 2, open: 2 };
+  const row = (id: string, group_kind: 'intensive' | 'standard', slot: string | null, section: string, title: string, order_index: number) =>
+    ({ id, group_kind, slot, section, title, order_index, comp });
+
+  it('у интенсива с временем — шаг «время группы»; время по порядку, без времени — последним', () => {
+    const g = dailyGroups([
+      row('a', 'intensive', '19:00', 'Уровень 1', 'Темы 1–2', 1),
+      row('b', 'intensive', '14:00', 'Уровень 1', 'Темы 1–2', 1),
+      row('c', 'intensive', null, 'Уровень 1', 'Темы 3–4', 3),
+      row('d', 'standard', null, 'Уровень 1', 'Тема 1', 1),
+    ]);
+    expect(g.map((x) => x.kind)).toEqual(['intensive', 'standard']);
+    expect(g[0].slots.map((x) => x.slot)).toEqual(['14:00', '19:00', null]);
+    expect(g[0].slots[0].sections).toEqual([{ name: 'Уровень 1', tests: [{ id: 'b', title: 'Темы 1–2', comp }] }]);
+    expect(g[1].slots).toEqual([{ slot: null, sections: [{ name: 'Уровень 1', tests: [{ id: 'd', title: 'Тема 1', comp }] }] }]);
+  });
+
+  it('без времени (химия, физика) — одна ветка без времени, разделы и тесты по order_index', () => {
+    const g = dailyGroups([
+      row('x', 'intensive', null, 'Уровень 2', 'Тема 11', 11),
+      row('y', 'intensive', null, 'Уровень 1', 'Темы 6–7', 6),
+      row('z', 'intensive', null, 'Уровень 1', 'Темы 1–5', 1),
+    ]);
+    expect(g).toHaveLength(1);
+    expect(g[0].slots).toHaveLength(1);
+    expect(g[0].slots[0].slot).toBeNull();
+    expect(g[0].slots[0].sections.map((s) => [s.name, s.tests.map((t) => t.id)])).toEqual([['Уровень 1', ['z', 'y']], ['Уровень 2', ['x']]]);
+  });
+
+  it('пустая строка времени считается «без времени»', () => {
+    expect(dailyGroups([row('a', 'intensive', '  ', 'У', 'Т', 1)])[0].slots[0].slot).toBeNull();
   });
 });

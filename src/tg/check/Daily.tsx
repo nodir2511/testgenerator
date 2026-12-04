@@ -7,24 +7,26 @@ import type { KeySource, Saved } from './Review';
 import { confirmDialog } from './telegram';
 import type { Api } from './Results';
 
-// Ежедневные тесты: каталог (предмет → «Интенсив»/«Стандарт» → раздел → тест) и экран теста.
+// Ежедневные тесты: каталог (предмет → «Интенсив»/«Стандарт» → время группы → раздел → тест) и экран теста.
 // Ключ готов на сервере (daily_key), работы сохраняются с id теста и съёмки — по съёмке строится разбор.
 
 export type GroupKind = 'intensive' | 'standard';
 interface TreeTest { id: string; title: string; comp: Composition }
-interface TreeSubject { id: string; name: string; groups: Array<{ kind: GroupKind; sections: Array<{ name: string; tests: TreeTest[] }> }> }
+interface TreeSection { name: string; tests: TreeTest[] }
+interface TreeSubject { id: string; name: string; groups: Array<{ kind: GroupKind; slots: Array<{ slot: string | null; sections: TreeSection[] }> }> }
 interface Tree { subjects: TreeSubject[]; mine: string[] }
 
 /** Явно выбранные шаги каталога; шаг с единственным выбором не хранится — он пропускается */
-export interface DailyPath { subject?: string; kind?: GroupKind; section?: string }
+export interface DailyPath { subject?: string; kind?: GroupKind; slot?: string; section?: string }
 /** Откуда открыт тест: для подписи на его экране */
-export interface DailyMeta { kind?: GroupKind; section?: string }
+export interface DailyMeta { kind?: GroupKind; slot?: string; section?: string }
 
 export const GROUP_LABEL: Record<GroupKind, string> = { intensive: 'Интенсив', standard: 'Стандарт' };
 
 /** Шаг назад в каталоге: снимается последний явный выбор; null — каталог закрывается */
 export function dailyPathUp(p: DailyPath): DailyPath | null {
-  if (p.section !== undefined) return { subject: p.subject, kind: p.kind };
+  if (p.section !== undefined) return { subject: p.subject, kind: p.kind, ...(p.slot !== undefined ? { slot: p.slot } : {}) };
+  if (p.slot !== undefined) return { subject: p.subject, kind: p.kind };
   if (p.kind !== undefined) return { subject: p.subject };
   if (p.subject !== undefined) return {};
   return null;
@@ -33,7 +35,8 @@ export function dailyPathUp(p: DailyPath): DailyPath | null {
 // Дерево не меняется за время работы с разделом: при возврате в каталог список виден сразу, свежий приходит следом
 let treeCache: Tree | null = null;
 
-const testsIn = (s: TreeSubject) => s.groups.reduce((n, g) => n + g.sections.reduce((m, x) => m + x.tests.length, 0), 0);
+const testsIn = (s: TreeSubject) => s.groups.reduce((n, g) => n + g.slots.reduce((k, t) => k + t.sections.reduce((m, x) => m + x.tests.length, 0), 0), 0);
+const slotLabel = (slot: string | null) => slot ?? 'Без времени';
 
 export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api: Api; path?: DailyPath; onPath?: (p: DailyPath) => void; onOpen: (testId: string, meta: DailyMeta) => void; onError: (e: unknown) => void }) {
   const [tree, setTree] = useState<Tree | null>(treeCache);
@@ -90,7 +93,7 @@ export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api:
         <div className="ck-list">
           {subject.groups.map((g) => (
             <button key={g.kind} className="ck-item" onClick={() => choose(sub({ kind: g.kind }))}>
-              <span className="tg-grow">{GROUP_LABEL[g.kind]}<span className="ck-sub">{count(g.sections.length, 'раздел', 'раздела', 'разделов')}</span></span>
+              <span className="tg-grow">{GROUP_LABEL[g.kind]}<span className="ck-sub">{g.slots.length > 1 ? count(g.slots.length, 'группа', 'группы', 'групп') : count(g.slots[0].sections.length, 'раздел', 'раздела', 'разделов')}</span></span>
               <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
             </button>
           ))}
@@ -101,15 +104,36 @@ export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api:
   crumbs.push(GROUP_LABEL[group.kind]);
   const kindPart = subject.groups.length === 1 ? {} : { kind: path.kind };
 
-  const section = group.sections.length === 1 ? group.sections[0] : group.sections.find((x) => x.name === path.section);
+  // Время группы (только у интенсивов с несколькими группами): единственный вариант пропускается
+  const slot = group.slots.length === 1 ? group.slots[0] : group.slots.find((t) => (t.slot ?? '') === path.slot);
+  if (!slot) {
+    return (
+      <>
+        {head}
+        <p className="ck-p">{crumbs.join(' · ')}</p>
+        <div className="ck-list">
+          {group.slots.map((t) => (
+            <button key={t.slot ?? ''} className="ck-item" onClick={() => choose(sub({ ...kindPart, slot: t.slot ?? '' }))}>
+              <span className="tg-grow">{slotLabel(t.slot)}<span className="ck-sub">{count(t.sections.length, 'раздел', 'раздела', 'разделов')}</span></span>
+              <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      </>
+    );
+  }
+  if (group.slots.length > 1) crumbs.push(slotLabel(slot.slot));
+  const slotPart = group.slots.length === 1 ? kindPart : { ...kindPart, slot: path.slot };
+
+  const section = slot.sections.length === 1 ? slot.sections[0] : slot.sections.find((x) => x.name === path.section);
   if (!section) {
     return (
       <>
         {head}
         <p className="ck-p">{crumbs.join(' · ')}</p>
         <div className="ck-list">
-          {group.sections.map((x) => (
-            <button key={x.name} className="ck-item" onClick={() => choose(sub({ ...kindPart, section: x.name }))}>
+          {slot.sections.map((x) => (
+            <button key={x.name} className="ck-item" onClick={() => choose(sub({ ...slotPart, section: x.name }))}>
               <span className="tg-grow">{x.name}<span className="ck-sub">{count(x.tests.length, 'тест', 'теста', 'тестов')}</span></span>
               <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
             </button>
@@ -126,7 +150,7 @@ export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api:
       <p className="ck-p">{crumbs.join(' · ')}</p>
       <div className="ck-list">
         {section.tests.map((t) => (
-          <button key={t.id} className="ck-item" onClick={() => onOpen(t.id, { kind: group.kind, section: section.name })}>
+          <button key={t.id} className="ck-item" onClick={() => onOpen(t.id, { kind: group.kind, ...(slot.slot ? { slot: slot.slot } : {}), section: section.name })}>
             <span className="tg-grow">{t.title}<span className="ck-sub">{count(t.comp.test + t.comp.matching + t.comp.open, 'задание', 'задания', 'заданий')}</span></span>
             <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
           </button>
@@ -180,7 +204,7 @@ export function DailyTest({ api, testId, meta, onCheck, onEditKey, onOpenSession
     title: key.title, comp: key.comp, layouts: key.layouts, keys: key.keys, canEdit: key.canEdit, subjectId: key.subjectId,
   });
   const tasks = count(key.comp.test + key.comp.matching + key.comp.open, 'задание', 'задания', 'заданий');
-  const subtitle = (meta?.kind ? [GROUP_LABEL[meta.kind], meta.section, tasks] : [key.subject, tasks]).filter(Boolean).join(' · ');
+  const subtitle = (meta?.kind ? [GROUP_LABEL[meta.kind], meta.slot, meta.section, tasks] : [key.subject, tasks]).filter(Boolean).join(' · ');
 
   async function send() {
     if (!pick || sending) return;

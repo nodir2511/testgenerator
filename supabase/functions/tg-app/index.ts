@@ -13,7 +13,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import * as T from '../_shared/ticketing.ts';
 import { allowedSubjectIds, generateAndSend, deliverBatch, limitsFor, linkedUser, resendBatch, sendDocument, userMessage, type Limits } from '../_shared/generate.ts';
 import { MATCHING_ROWS, blankFor, maxPoints, scoreAnswers, type Answers, type Composition, type TicketKey } from '../_shared/omrScore.ts';
-import { canEditDailyKey, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
+import { canEditDailyKey, dailyGroups, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
 import { verifyInitData } from '../_shared/tgInitData.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -136,7 +136,7 @@ const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{
 
 // Ежедневный тест: проверка видимости и активности, ключи по вариантам. null — теста нет или он недоступен.
 async function loadDaily(user: { id: string; role?: string }, testId: string) {
-  const { data: test } = await sb.from('daily_tests').select('id, subject_id, title, group_kind, section, is_active, subject:subjects(name, is_deleted)').eq('id', testId).maybeSingle();
+  const { data: test } = await sb.from('daily_tests').select('id, subject_id, title, group_kind, slot, section, is_active, subject:subjects(name, is_deleted)').eq('id', testId).maybeSingle();
   if (!test || !test.is_active || test.subject?.is_deleted) return null;
   const allowed = await allowedSubjectIds(sb, user);
   if (allowed && !allowed.includes(test.subject_id)) return null;
@@ -321,27 +321,15 @@ Deno.serve(async (req) => {
       case 'daily_tree': {
         const [subjects, { data: tests }, { data: mineRows }] = await Promise.all([
           subjectList(user),
-          sb.from('daily_tests').select('id, subject_id, group_kind, section, title, order_index, comp').eq('is_active', true),
+          sb.from('daily_tests').select('id, subject_id, group_kind, slot, section, title, order_index, comp').eq('is_active', true),
           sb.from('user_subjects').select('subject_id').eq('user_id', user.id),
         ]);
         const bySubject = new Map<string, any[]>();
         for (const t of tests ?? []) (bySubject.get(t.subject_id) ?? bySubject.set(t.subject_id, []).get(t.subject_id)!).push(t);
         const out = subjects.map((s: any) => {
           const list = bySubject.get(s.id) ?? [];
-          const groups = (['intensive', 'standard'] as const).map((kind) => {
-            const secs = new Map<string, { min: number; tests: any[] }>();
-            for (const t of list.filter((x) => x.group_kind === kind)) {
-              const e = secs.get(t.section) ?? { min: t.order_index, tests: [] };
-              e.min = Math.min(e.min, t.order_index);
-              e.tests.push(t);
-              secs.set(t.section, e);
-            }
-            const sections = [...secs.entries()].sort((a, b) => a[1].min - b[1].min || a[0].localeCompare(b[0], 'ru')).map(([name, e]) => ({
-              name,
-              tests: e.tests.sort((a, b) => a.order_index - b.order_index || a.title.localeCompare(b.title, 'ru')).map((t) => ({ id: t.id, title: t.title, comp: t.comp })),
-            }));
-            return { kind, sections };
-          }).filter((g) => g.sections.length);
+          // sections — для мини-приложения до шага «время группы» (разделы всех групп подряд); новое читает slots
+          const groups = dailyGroups(list).map((g) => ({ ...g, sections: g.slots.flatMap((x) => x.sections) }));
           return { id: s.id, name: s.name, groups };
         });
         return json({ subjects: out, mine: (mineRows ?? []).map((r: any) => r.subject_id) });
@@ -390,7 +378,7 @@ Deno.serve(async (req) => {
         try {
           await deliverBatch({
             sb, botToken: BOT_TOKEN, chat: tgUser.id, lang: body.lang, subjectId: d.test.subject_id,
-            title: `${d.test.title} (${group}, ${d.test.section})`, chapterIds: [], topicIds: [], tickets,
+            title: `${d.test.title} (${[group, d.test.slot, d.test.section].filter(Boolean).join(', ')})`, chapterIds: [], topicIds: [], tickets,
             parts: body.what === 'key' ? 'key' : 'tickets',
           });
           return json({ ok: true });
