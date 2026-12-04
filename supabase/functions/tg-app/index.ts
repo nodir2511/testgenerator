@@ -4,7 +4,7 @@
 // оно получает отсюда списки предметов/глав/тем с числом вопросов и запускает генерацию.
 // Готовый файл Word/ZIP присылает бот в чат.
 //
-// Вход: заголовок X-Tg-Init-Data (Telegram initData). Подпись проверяется по токену бота,
+// Вход: поле `initData` в теле или заголовок X-Tg-Init-Data (Telegram initData). Подпись проверяется по токену бота,
 // аккаунт определяется по telegram_links (chat_id = id пользователя в личном чате).
 // Деплой:  supabase functions deploy tg-app --no-verify-jwt
 // Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot).
@@ -183,10 +183,11 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
 
   try {
-    const tgUser = await verifyInitData(req.headers.get('X-Tg-Init-Data') ?? '', BOT_TOKEN, MAX_AGE_SEC);
-    if (!tgUser) return json({ error: 'bad_init_data', message: 'Откройте приложение из Telegram.' }, 401);
-
     const body = await req.json().catch(() => ({}));
+    // подпись Telegram: в теле (`initData`, запрос без CORS-предпроверки) или в заголовке X-Tg-Init-Data
+    const initData = typeof body?.initData === 'string' ? body.initData : (req.headers.get('X-Tg-Init-Data') ?? '');
+    const tgUser = await verifyInitData(initData, BOT_TOKEN, MAX_AGE_SEC);
+    if (!tgUser) return json({ error: 'bad_init_data', message: 'Откройте приложение из Telegram.' }, 401);
     const user = await linkedUser(sb, tgUser.id);
     if (!user) {
       return json({

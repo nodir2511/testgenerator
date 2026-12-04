@@ -53,7 +53,9 @@ interface WebApp {
 }
 const wa = (): WebApp | undefined => (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
 
-const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-app`;
+// Функции выполняются в регионе базы (Сеул): иначе каждый запрос к базе идёт через полмира. Параметр, а не заголовок x-region: он не вызывает CORS-предпроверку
+const FN_REGION = 'ap-northeast-2';
+const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-app?forceFunctionRegion=${FN_REGION}`;
 
 class ApiError extends Error {
   constructor(public code: string, message: string) { super(message); }
@@ -64,8 +66,9 @@ async function api<T>(action: string, payload: Record<string, unknown> = {}): Pr
   try {
     res = await fetch(FN_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Tg-Init-Data': wa()?.initData ?? '' },
-      body: JSON.stringify({ action, ...payload }),
+      // text/plain и подпись в теле: «простой» запрос, браузер не делает CORS-предпроверку (лишний круг до сервера)
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ action, ...payload, initData: wa()?.initData ?? '' }),
     });
   } catch {
     throw new ApiError('network', 'Нет связи с сервером. Проверьте интернет и повторите.');
@@ -160,6 +163,7 @@ export default function TgApp() {
   const [limits, setLimits] = useState<Limits>({ ...TG_LIMITS });
   const [result, setResult] = useState<Result | null>(null);
   const [sentNote, setSentNote] = useState('');
+  const meRef = useRef<Promise<Subject[]> | null>(null);
 
   // ---- загрузка ----
   useEffect(() => {
@@ -171,27 +175,31 @@ export default function TgApp() {
         setFatal({ code: 'bad_init_data', message: 'Откройте это приложение из Telegram — через бота.' });
         return;
       }
-      try {
-        const me = await api<{ name: string; subjects: Subject[]; limits: Limits }>('me');
+      // Главный экран показываем сразу; профиль, настройки и дерево предмета грузятся параллельно
+      setReady(true);
+      // Кнопки бота открывают нужный раздел сразу: ?go=ticket | check | templates
+      const go = new URLSearchParams(window.location.search).get('go');
+      if (go === 'check') setStep('check');
+      else if (go === 'templates') setStep('templates');
+      const prefsP = loadPrefs();
+      const meP = api<{ name: string; subjects: Subject[]; limits: Limits }>('me').then((me) => {
         setName(me.name);
         setSubjects(me.subjects);
         // Админ без дневного лимита: perDay приходит как null (Infinity в JSON)
         setLimits({ ...me.limits, perDay: me.limits.perDay ?? null, total: me.limits.total ?? undefined });
-        const prefs = await loadPrefs();
+        // Деревья предметов грузятся в фоне, пока пользователь выбирает
+        me.subjects.forEach((s) => void loadTree(s.id).catch(() => {}));
+        return me.subjects;
+      });
+      meRef.current = meP;
+      try {
+        const [subs, prefs] = await Promise.all([meP, prefsP]);
         if (prefs.nums) setNums((cur) => ({ ...cur, ...prefs.nums }));
         if (prefs.lang) setLang(prefs.lang);
         if (prefs.title) setTitle(prefs.title);
         if (typeof prefs.shuffleOptions === 'boolean') setShuffleOptions(prefs.shuffleOptions);
         if (typeof prefs.shuffleMatching === 'boolean') setShuffleMatching(prefs.shuffleMatching);
-        // Остальные предметы грузятся в фоне, пока пользователь выбирает
-        if (me.subjects.length > 1) me.subjects.forEach((s) => void loadTree(s.id).catch(() => {}));
-        if (me.subjects.length === 1) await pickSubject(me.subjects[0], true);
-        // Кнопки бота открывают нужный раздел сразу: ?go=ticket | check | templates
-        const go = new URLSearchParams(window.location.search).get('go');
-        if (go === 'check') setStep('check');
-        else if (go === 'templates') setStep('templates');
-        else if (go === 'ticket' && me.subjects.length) setStep(me.subjects.length > 1 ? 'subject' : 'chapters');
-        setReady(true);
+        if (go === 'ticket') await openTicket(subs);
       } catch (e) {
         const err = e as ApiError;
         setFatal({ code: err.code, message: err.message });
@@ -199,6 +207,14 @@ export default function TgApp() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // «Сделать билет»: предметов несколько — выбор предмета, один — сразу главы (дерево уже грузится в фоне)
+  async function openTicket(subs: Subject[]) {
+    if (!subs.length) return setError('Вам пока не назначен ни один предмет.');
+    setError('');
+    if (subs.length > 1) return setStep('subject');
+    await pickSubject(subs[0]);
+  }
 
   async function pickSubject(s: Subject, auto = false) {
     setBusy(true);
@@ -480,11 +496,15 @@ export default function TgApp() {
         <>
           <h1>Что делаем?</h1>
           <p className="tg-hint">{name ? `Вы вошли как ${name}.` : ''} Выберите действие.</p>
-          <button className="tg-row" onClick={() => {
+          <button className="tg-row" disabled={busy} onClick={async () => {
             wa()?.HapticFeedback?.impactOccurred('light');
-            if (!subjects.length) return setError('Вам пока не назначен ни один предмет.');
             setError('');
-            setStep(subjects.length > 1 ? 'subject' : 'chapters');
+            let subs = subjects;
+            if (!subs.length && meRef.current) {
+              setBusy(true); // профиль ещё грузится
+              try { subs = await meRef.current; } catch { return; } finally { setBusy(false); }
+            }
+            await openTicket(subs);
           }}>
             <span className="tg-subject-icon">📝</span>
             <span className="tg-grow"><b>Сделать билет</b><br /><span className="tg-hint">выбрать предмет, главы и состав</span></span>
