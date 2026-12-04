@@ -187,8 +187,9 @@ export default function TgApp() {
         setSubjects(me.subjects);
         // Админ без дневного лимита: perDay приходит как null (Infinity в JSON)
         setLimits({ ...me.limits, perDay: me.limits.perDay ?? null, total: me.limits.total ?? undefined });
-        // Деревья предметов грузятся в фоне, пока пользователь выбирает
-        me.subjects.forEach((s) => void loadTree(s.id).catch(() => {}));
+        // Единственный предмет: его дерево грузится в фоне, пока пользователь смотрит главный экран.
+        // Несколько предметов — дерево грузится при выборе (лишние запросы по всем предметам не нужны)
+        if (me.subjects.length === 1) void loadTree(me.subjects[0].id).catch(() => {});
         return me.subjects;
       });
       meRef.current = meP;
