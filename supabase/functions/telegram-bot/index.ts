@@ -745,6 +745,8 @@ async function onMessage(m: any) {
   const chat: number = m.chat.id;
   const text: string = (m.text ?? '').trim();
   if (m.chat.type !== 'private') return;
+  // служебное «бот закрепил сообщение» (приходит после pinChatMessage): отвечать на него нельзя, иначе бесконечный цикл закрепления
+  if (m.pinned_message) return;
 
   // ссылка ученика «/start exam_КОД»: до проверки привязки (ученик аккаунта на сайте не имеет) и до кода привязки.
   // Ученику — только сообщение и кнопка «Войти в билет»; ни главного меню, ни других кнопок.
