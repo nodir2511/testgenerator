@@ -42,7 +42,9 @@ export class ExamApiError extends Error {
   get retryable() { return this.status === 0 || this.status >= 500; }
 }
 
-const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-exam`;
+// Функции выполняются в регионе базы (Сеул): иначе каждый запрос к базе идёт через полмира. Параметр, а не заголовок x-region: он не вызывает CORS-предпроверку
+const FN_REGION = 'ap-northeast-2';
+const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-exam?forceFunctionRegion=${FN_REGION}`;
 
 /** Смещение часов сервера относительно телефона (мс); null — сервер ещё не ответил со своим временем. Обновляется с каждым ответом. */
 let serverOffsetMs: number | null = null;
@@ -56,8 +58,9 @@ export async function examApi<T>(action: string, body: Record<string, unknown> =
     res = await fetch(FN_URL, {
       method: 'POST',
       keepalive: opts.keepalive === true,
-      headers: { 'Content-Type': 'application/json', 'X-Tg-Init-Data': tgApp()?.initData ?? '' },
-      body: JSON.stringify({ action, ...body }),
+      // text/plain и подпись в теле: «простой» запрос, браузер не делает CORS-предпроверку (лишний круг до сервера)
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify({ action, ...body, initData: tgApp()?.initData ?? '' }),
     });
   } catch {
     throw new ExamApiError('network', 'Нет связи с сервером. Проверьте интернет.', 0);

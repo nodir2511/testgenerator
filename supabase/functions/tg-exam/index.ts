@@ -3,7 +3,7 @@
 // «Билеты классу»: ученик проходит билет набора на странице /tg/exam внутри Telegram,
 // преподаватель рассылает разбор и получает ссылку и итог в бот.
 //
-// Ученик (заголовок X-Tg-Init-Data, подпись Telegram): open, start, save, focus, copy, submit, review.
+// Ученик (поле initData в теле или заголовок X-Tg-Init-Data, подпись Telegram): open, start, save, focus, copy, submit, review.
 //   focus — ученик ушёл со страницы билета или вернулся (RPC exam_attempt_focus); преподаватель видит это в таблице запуска.
 //   Запуск с away_strict (галочка преподавателя при «Начать»): после focus и при open правило о выходах
 //   (RPC exam_attempt_away_check, пороги AWAY_LIMIT_COUNT / AWAY_LIMIT_MS) может закрыть попытку — ученик видит
@@ -631,7 +631,9 @@ Deno.serve(async (req) => {
     const action = typeof body.action === 'string' ? body.action : '';
 
     if (STUDENT_ACTIONS.has(action)) {
-      const tgUser = await verifyInitData(req.headers.get('X-Tg-Init-Data') ?? '', BOT_TOKEN, MAX_AGE_SEC);
+      // подпись Telegram: в теле (`initData`, запрос без CORS-предпроверки) или в заголовке X-Tg-Init-Data
+      const initData = typeof body.initData === 'string' ? body.initData : (req.headers.get('X-Tg-Init-Data') ?? '');
+      const tgUser = await verifyInitData(initData, BOT_TOKEN, MAX_AGE_SEC);
       if (!tgUser) return json({ error: 'bad_init_data', message: 'Откройте билет из Telegram.' }, 401);
       return await studentAction(action, body, tgUser);
     }
