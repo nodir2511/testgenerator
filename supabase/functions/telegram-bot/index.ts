@@ -39,8 +39,6 @@ const MINIAPP_BUTTONS: Record<string, { go: 'ticket' | 'check' | 'templates'; te
 };
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: '📝 Создать билет' }],
-    [{ text: '✅ Проверить бланки' }, { text: '🖨️ Взять шаблоны' }],
     [{ text: '📝 Пошагово в чате' }, { text: '📂 Мои билеты' }],
     [{ text: 'ℹ️ Профиль и лимиты' }],
     [{ text: '🆕 Что нового' }, { text: '❓ Помощь' }],
@@ -227,18 +225,27 @@ async function screenStart(chat: number, user: any) {
     reply_markup: MAIN_KEYBOARD,
   });
 
+  // Закреплённое сообщение: inline-кнопки открывают нужный раздел мини-приложения с одного нажатия
+  // (из кнопок обычной клавиатуры вход не проходит: Telegram не передаёт им initData)
   const kb = [
-    [{ text: '🚀 Открыть конструктор билетов', web_app: { url: APP_URL } }],
-    [{ text: '📝 Составить билет пошагово', callback_data: 'ACT:NEW' }],
-    [{ text: '📂 Мои билеты (История)', callback_data: 'ACT:HISTORY' }],
+    [{ text: '📝 Создать билет', web_app: { url: appUrl('ticket') } }],
+    [{ text: '✅ Проверить бланки', web_app: { url: appUrl('check') } }],
+    [{ text: '🖨️ Взять шаблоны', web_app: { url: appUrl('templates') } }],
   ];
-
-  return tg('sendMessage', {
+  const sent = await tg('sendMessage', {
     chat_id: chat,
     text: '⚡ <b>Быстрый доступ:</b>',
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: kb },
   });
+  const msgId = sent?.result?.message_id;
+  if (msgId) {
+    try {
+      await tg('unpinAllChatMessages', { chat_id: chat });
+      await tg('pinChatMessage', { chat_id: chat, message_id: msgId, disable_notification: true });
+    } catch (e) { console.warn('pin quick access', (e as Error).message); }
+  }
+  return sent;
 }
 
 async function screenProfile(chat: number, user: any) {
@@ -552,7 +559,7 @@ async function screenHelp(chat: number) {
     `Бот помогает преподавателям за секунды создавать билеты по стандартам вуза с правильными ключами ответов.\n\n` +
     `<b>Основные функции:</b>\n` +
     `1. <b>Камера</b> (синяя кнопка слева от поля ввода) — сразу открывает проверку бланков по фото. Для составления билетов — полноценное визуальное приложение с фильтрами тем и индикатором запаса вопросов (рекомендуется).\n` +
-    `2. <b>📝 Создать билет</b>, <b>✅ Проверить бланки</b>, <b>🖨️ Взять шаблоны</b> — кнопки внизу сразу открывают нужный раздел мини-приложения.\n` +
+    `2. <b>📝 Создать билет</b>, <b>✅ Проверить бланки</b>, <b>🖨️ Взять шаблоны</b> — закреплённое сообщение вверху чата открывает нужный раздел мини-приложения с одного нажатия.\n` +
     `3. <b>📝 Пошагово в чате</b> — выбор предмета, затем глав и тем сообщением с номерами (например 1-4 или 1,2,3,4).\n` +
     `4. <b>🆕 Что нового</b> — последние обновления сайта для вашей роли. О каждой новой версии бот пишет коротко сам; полное описание — <code>/release 1.0.0</code> (или кнопка под сообщением).\n` +
     `5. <b>📂 Мои билеты</b> — доступ к ранее созданным наборам с возможностью повторно скачать файл.\n\n` +
