@@ -228,11 +228,12 @@ async function screenStart(chat: number, user: any) {
     reply_markup: MAIN_KEYBOARD,
   });
 
+  await markMenuDone(chat);
   return pinQuickAccess(chat);
 }
 
 /** Закреплённое сообщение «Быстрый доступ»: inline-кнопки открывают нужный раздел мини-приложения с одного нажатия
- *  (из кнопок обычной клавиатуры вход не проходит: Telegram не передаёт им initData). Запоминает, что меню обновлено. */
+ *  (из кнопок обычной клавиатуры вход не проходит: Telegram не передаёт им initData). */
 async function pinQuickAccess(chat: number) {
   const kb = [
     [{ text: '📝 Создать билет', web_app: { url: appUrl('ticket') } }],
@@ -251,10 +252,15 @@ async function pinQuickAccess(chat: number) {
       await tg('unpinAllChatMessages', { chat_id: chat });
       await tg('pinChatMessage', { chat_id: chat, message_id: msgId, disable_notification: true });
     } catch (e) { console.warn('pin quick access', (e as Error).message); }
-    const st = await loadState(chat);
-    await saveState(chat, { ...st, menuV: MENU_V });
   }
   return sent;
+}
+
+/** Отмечаем, что меню обновлено, ДО отправки: если отправка или ответ Telegram сорвутся (блокировка бота, таймаут, повтор запроса),
+ *  сообщение не будет приходить и закрепляться снова при каждом обращении. */
+async function markMenuDone(chat: number) {
+  const st = await loadState(chat);
+  await saveState(chat, { ...st, menuV: MENU_V });
 }
 
 /** Старый пользователь пишет боту впервые после обновления меню: синяя кнопка и закреплённое сообщение подтягиваются сами.
@@ -262,6 +268,7 @@ async function pinQuickAccess(chat: number) {
 async function migrateMenu(chat: number) {
   const { data } = await sb.from('telegram_sessions').select('state').eq('chat_id', chat).maybeSingle();
   if ((data?.state as State | undefined)?.menuV === MENU_V) return;
+  await markMenuDone(chat);
   try {
     await restoreBuilderButton(chat);
     await pinQuickAccess(chat);
