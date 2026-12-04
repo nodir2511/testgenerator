@@ -168,3 +168,32 @@ export function dailyStats(
   const rate = (r: DailyStatRow) => (r.answered ? r.wrong / r.answered : 0);
   return out.sort((a, b) => Number(a.noKey) - Number(b.noKey) || rate(b) - rate(a) || a.position - b.position);
 }
+
+/** Строка daily_tests для каталога */
+export interface DailyTreeRow { id: string; group_kind: 'intensive' | 'standard'; slot: string | null; section: string; title: string; order_index: number; comp: Composition }
+export interface DailyTreeSection { name: string; tests: Array<{ id: string; title: string; comp: Composition }> }
+/** Вид группы → время группы (slot; null — без времени, шаг не показывается) → раздел → тесты */
+export interface DailyTreeGroup { kind: 'intensive' | 'standard'; slots: Array<{ slot: string | null; sections: DailyTreeSection[] }> }
+
+/** Каталог одного предмета: виды групп (интенсив, стандарт), в них время группы по порядку (без времени — последним), разделы и тесты по order_index */
+export function dailyGroups(rows: DailyTreeRow[]): DailyTreeGroup[] {
+  const sections = (list: DailyTreeRow[]): DailyTreeSection[] => {
+    const secs = new Map<string, { min: number; tests: DailyTreeRow[] }>();
+    for (const t of list) {
+      const e = secs.get(t.section) ?? { min: t.order_index, tests: [] };
+      e.min = Math.min(e.min, t.order_index);
+      e.tests.push(t);
+      secs.set(t.section, e);
+    }
+    return [...secs.entries()].sort((a, b) => a[1].min - b[1].min || a[0].localeCompare(b[0], 'ru')).map(([name, e]) => ({
+      name,
+      tests: e.tests.sort((a, b) => a.order_index - b.order_index || a.title.localeCompare(b.title, 'ru')).map((t) => ({ id: t.id, title: t.title, comp: t.comp })),
+    }));
+  };
+  const slotOf = (t: DailyTreeRow) => (t.slot ?? '').trim() || null;
+  return (['intensive', 'standard'] as const).map((kind) => {
+    const list = rows.filter((x) => x.group_kind === kind);
+    const names = [...new Set(list.map(slotOf))].sort((a, b) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b, 'ru', { numeric: true })));
+    return { kind, slots: names.map((slot) => ({ slot, sections: sections(list.filter((t) => slotOf(t) === slot)) })) };
+  }).filter((g) => g.slots.length);
+}

@@ -156,6 +156,8 @@ describe('результаты', () => {
 describe('ежедневные тесты: шаг назад в каталоге', () => {
   it('снимается последний явный выбор, потом каталог закрывается', async () => {
     const { dailyPathUp } = await import('../src/tg/check/Daily');
+    expect(dailyPathUp({ subject: 's', kind: 'intensive', slot: '14:00', section: 'Уровень 1' })).toEqual({ subject: 's', kind: 'intensive', slot: '14:00' });
+    expect(dailyPathUp({ subject: 's', kind: 'intensive', slot: '14:00' })).toEqual({ subject: 's', kind: 'intensive' });
     expect(dailyPathUp({ subject: 's', kind: 'intensive', section: 'Темы 1–2' })).toEqual({ subject: 's', kind: 'intensive' });
     expect(dailyPathUp({ subject: 's', kind: 'intensive' })).toEqual({ subject: 's' });
     expect(dailyPathUp({ subject: 's' })).toEqual({});
