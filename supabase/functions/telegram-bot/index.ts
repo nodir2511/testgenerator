@@ -28,11 +28,13 @@ const sb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession
 const API = `https://api.telegram.org/bot${BOT_TOKEN}`;
 
 // ---------------- Постоянное нижнее меню (Reply Keyboard) ----------------
+// Кнопки с web_app открывают мини-приложение сразу в нужном разделе (параметр ?go=, его читает src/tg/TgApp.tsx)
+const appUrl = (go?: 'ticket' | 'check' | 'templates') => (go ? `${APP_URL}${APP_URL.includes('?') ? '&' : '?'}go=${go}` : APP_URL);
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: '🚀 Конструктор билетов' }],
-    [{ text: '📝 Пошагово в чате' }],
-    [{ text: '⚡ Быстрый билет' }, { text: '📂 Мои билеты' }],
+    [{ text: '📝 Создать билет', web_app: { url: appUrl('ticket') } }],
+    [{ text: '✅ Проверить бланки', web_app: { url: appUrl('check') } }, { text: '🖨️ Взять шаблоны', web_app: { url: appUrl('templates') } }],
+    [{ text: '📝 Пошагово в чате' }, { text: '📂 Мои билеты' }],
     [{ text: 'ℹ️ Профиль и лимиты' }],
     [{ text: '🆕 Что нового' }, { text: '❓ Помощь' }],
   ],
@@ -185,6 +187,7 @@ async function countPool(st: State) {
 
 // ---------------- Экраны ----------------
 async function screenStart(chat: number, user: any) {
+  void restoreBuilderButton(chat); // синяя кнопка меню: «Камера» → проверка бланков
   const [limits, userSubs] = await Promise.all([limitsFor(sb, user), subjects(user)]);
   const shift = 5 * 3600 * 1000;
   const local = Date.now() + shift;
@@ -220,7 +223,6 @@ async function screenStart(chat: number, user: any) {
   const kb = [
     [{ text: '🚀 Открыть конструктор билетов', web_app: { url: APP_URL } }],
     [{ text: '📝 Составить билет пошагово', callback_data: 'ACT:NEW' }],
-    [{ text: '⚡ Быстрый билет в 1 клик', callback_data: 'ACT:QUICK' }],
     [{ text: '📂 Мои билеты (История)', callback_data: 'ACT:HISTORY' }],
   ];
 
@@ -275,7 +277,7 @@ async function screenMyTickets(chat: number, user: any) {
     .limit(5);
 
   if (!batches || !batches.length) {
-    return send(chat, 'У вас пока нет созданных наборов билетов.\nНажмите <b>«🚀 Конструктор билетов»</b> ниже, чтобы создать первый!', undefined, MAIN_KEYBOARD);
+    return send(chat, 'У вас пока нет созданных наборов билетов.\nНажмите <b>«📝 Создать билет»</b> ниже, чтобы создать первый!', undefined, MAIN_KEYBOARD);
   }
 
   const text = `📂 <b>Ваши недавние наборы билетов:</b>\n\nНажмите на кнопку под сообщением, чтобы повторно скачать нужный комплект:`;
@@ -542,14 +544,13 @@ async function screenHelp(chat: number) {
     `❓ <b>Справка по генератору билетов</b>\n\n` +
     `Бот помогает преподавателям за секунды создавать билеты по стандартам вуза с правильными ключами ответов.\n\n` +
     `<b>Основные функции:</b>\n` +
-    `1. <b>🚀 Конструктор билетов</b> — полноценное визуальное приложение с фильтрами тем и индикатором запаса вопросов (рекомендуется).\n` +
-    `2. <b>⚡ Быстрый билет</b> — экспресс-составление вариантов по стандартам (Физ/Хим 18+2+7, Био/Гос 20+4+2, Право 20+5+0) в 2 клика.\n` +
+    `1. <b>Камера</b> (синяя кнопка слева от поля ввода) — сразу открывает проверку бланков по фото. Для составления билетов — полноценное визуальное приложение с фильтрами тем и индикатором запаса вопросов (рекомендуется).\n` +
+    `2. <b>📝 Создать билет</b>, <b>✅ Проверить бланки</b>, <b>🖨️ Взять шаблоны</b> — кнопки внизу сразу открывают нужный раздел мини-приложения.\n` +
     `3. <b>📝 Пошагово в чате</b> — выбор предмета, затем глав и тем сообщением с номерами (например 1-4 или 1,2,3,4).\n` +
     `4. <b>🆕 Что нового</b> — последние обновления сайта для вашей роли. О каждой новой версии бот пишет коротко сам; полное описание — <code>/release 1.0.0</code> (или кнопка под сообщением).\n` +
     `5. <b>📂 Мои билеты</b> — доступ к ранее созданным наборам с возможностью повторно скачать файл.\n\n` +
     `<b>Команды:</b>\n` +
     `• /app — открыть конструктор билетов\n` +
-    `• /quick — экспресс-билет\n` +
     `• /history — история билетов\n` +
     `• /profile — лимиты и статус аккаунта\n` +
     `• /whatsnew — что нового\n` +
@@ -643,7 +644,6 @@ async function generate(chat: number, msgId: number | undefined, st: State, user
   }
   const kb = [
     [{ text: '🚀 Открыть конструктор билетов', web_app: { url: APP_URL } }],
-    [{ text: '⚡ Создать ещё один быстрый набор', callback_data: 'ACT:QUICK' }],
   ];
   await send(chat, '🎉 <b>Экзаменационный комплект отправлен в чат!</b>\n\nФайлы готовы к печати. Вы можете повторить или настроить новый набор:', kb, MAIN_KEYBOARD);
 }
@@ -667,8 +667,15 @@ async function hideBuilderButton(chat: number) {
 async function restoreBuilderButton(chat: number) {
   try {
     await tg('deleteMyCommands', { scope: { type: 'chat', chat_id: chat } });
-    await tg('setChatMenuButton', { chat_id: chat, menu_button: { type: 'default' } });
+    await tg('setChatMenuButton', { chat_id: chat, menu_button: { type: 'web_app', text: 'Камера', web_app: { url: appUrl('check') } } });
   } catch (e) { console.warn('restoreBuilderButton', (e as Error).message); }
+}
+
+/** Ответ пользователю без привязки: без нижнего меню (старое убираем) и без синей кнопки «Камера». */
+async function sendUnlinked(chat: number, text: string) {
+  if (await linkedUser(chat)) return send(chat, text); // привязанный пользователь ошибся кодом — меню остаётся
+  await hideBuilderButton(chat);
+  return sendPlain(chat, text, { remove_keyboard: true });
 }
 
 async function onExamStart(chat: number, tgUserId: number, code: string) {
@@ -709,16 +716,16 @@ async function onMessage(m: any) {
     if (!code) {
       const u = await linkedUser(chat);
       if (u) return screenStart(chat, u);
-      return send(chat, '👋 <b>Добро пожаловать в генератор экзаменационных билетов!</b>\n\nЧтобы привязать свой аккаунт, откройте сайт, нажмите на значок <b>Telegram</b> в шапке, скопируйте код и отправьте сюда:\n<code>/start КОД</code>');
+      return sendUnlinked(chat, '👋 <b>Добро пожаловать в генератор экзаменационных билетов!</b>\n\nЧтобы привязать свой аккаунт, откройте сайт, нажмите на значок <b>Telegram</b> в шапке, скопируйте код и отправьте сюда:\n<code>/start КОД</code>');
     }
     const { data: row } = await sb.from('telegram_link_codes').select('user_id, expires_at').eq('code', code).maybeSingle();
     if (!row || new Date(row.expires_at) < new Date()) {
-      return send(chat, '⚠️ Код недействителен или устарел. Получите новый код на сайте.');
+      return sendUnlinked(chat, '⚠️ Код недействителен или устарел. Получите новый код на сайте.');
     }
     await sb.from('telegram_links').delete().eq('user_id', row.user_id);
     const { error } = await sb.from('telegram_links').upsert({ chat_id: chat, user_id: row.user_id });
     await sb.from('telegram_link_codes').delete().eq('code', code);
-    if (error) return send(chat, '❌ Не удалось привязать аккаунт.');
+    if (error) return sendUnlinked(chat, '❌ Не удалось привязать аккаунт.');
     await restoreBuilderButton(chat);
     const u = await linkedUser(chat);
     return screenStart(chat, u);
@@ -726,12 +733,13 @@ async function onMessage(m: any) {
 
   const user = await linkedUser(chat);
   if (!user) {
-    return send(chat, '👋 <b>Аккаунт не привязан.</b>\n\nНажмите на сайте значок <b>Telegram</b>, получите код привязки и отправьте мне:\n<code>/start КОД</code>');
+    return sendUnlinked(chat, '👋 <b>Аккаунт не привязан.</b>\n\nНажмите на сайте значок <b>Telegram</b>, получите код привязки и отправьте мне:\n<code>/start КОД</code>');
   }
 
   // Кнопки главного меню и команды
+  // старая кнопка «Быстрый билет» на устаревшей клавиатуре: обновляем меню
   if (text === '⚡ Быстрый билет' || text === '/quick') {
-    return screenQuick(chat, user);
+    return screenStart(chat, user);
   }
   if (text === '📂 Мои билеты' || text === '/history') {
     return screenMyTickets(chat, user);
@@ -753,7 +761,7 @@ async function onMessage(m: any) {
       text: (
         '🚀 <b>Конструктор экзаменационных билетов</b>\n\n' +
         'Нажмите кнопку ниже, чтобы открыть приложение прямо в Telegram:\n\n' +
-        '💡 <i>Также можно нажать синюю кнопку «🚀 Конструктор» в левом нижнем углу экрана.</i>'
+        '💡 <i>Также можно нажать кнопку «📝 Создать билет» в нижнем меню.</i>'
       ),
       parse_mode: 'HTML',
       reply_markup: {
@@ -764,7 +772,7 @@ async function onMessage(m: any) {
   if (text === '/unlink') {
     await sb.from('telegram_links').delete().eq('chat_id', chat);
     await sb.from('telegram_sessions').delete().eq('chat_id', chat);
-    return send(chat, '✅ Аккаунт отвязан. Чтобы войти снова, отправьте <code>/start КОД</code>');
+    return sendUnlinked(chat, '✅ Аккаунт отвязан. Чтобы войти снова, отправьте <code>/start КОД</code>');
   }
   if (text === '📝 Пошагово в чате' || text === '/ticket' || text === '/new') {
     const old = await loadState(chat);
@@ -842,7 +850,7 @@ async function onCallback(cb: any) {
   if (data === 'ACT:UNLINK') {
     await sb.from('telegram_links').delete().eq('chat_id', chat);
     await sb.from('telegram_sessions').delete().eq('chat_id', chat);
-    return show(chat, msgId, '✅ Аккаунт отвязан. Чтобы привязать снова, отправьте: <code>/start КОД</code>');
+    return sendUnlinked(chat, '✅ Аккаунт отвязан. Чтобы привязать снова, отправьте: <code>/start КОД</code>');
   }
 
   // Быстрый выбор вариантов для стандартов

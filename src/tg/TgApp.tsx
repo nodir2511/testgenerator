@@ -186,6 +186,11 @@ export default function TgApp() {
         // Остальные предметы грузятся в фоне, пока пользователь выбирает
         if (me.subjects.length > 1) me.subjects.forEach((s) => void loadTree(s.id).catch(() => {}));
         if (me.subjects.length === 1) await pickSubject(me.subjects[0], true);
+        // Кнопки бота открывают нужный раздел сразу: ?go=ticket | check | templates
+        const go = new URLSearchParams(window.location.search).get('go');
+        if (go === 'check') setStep('check');
+        else if (go === 'templates') setStep('templates');
+        else if (go === 'ticket' && me.subjects.length) setStep(me.subjects.length > 1 ? 'subject' : 'chapters');
         setReady(true);
       } catch (e) {
         const err = e as ApiError;
@@ -429,7 +434,7 @@ export default function TgApp() {
           </h1>
           <p style={{ color: 'var(--tg-theme-hint-color, #64748b)', fontSize: '14px', lineHeight: 1.5, marginBottom: '24px' }}>
             {isBadInit
-              ? 'Чтобы открыть конструктор билетов, перейдите в чат с ботом и нажмите синюю кнопку «🚀 Конструктор» в левом нижнем углу или отправьте команду /app.'
+              ? 'Чтобы открыть конструктор билетов, перейдите в чат с ботом и нажмите кнопку «Создать билет» в нижнем меню или отправьте команду /app.'
               : fatal.message}
           </p>
           {fatal.code === 'network' && (

@@ -425,6 +425,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 | `admin-delete-user` | JWT owner | удаляет аккаунт; вопросы и билеты остаются | — |
 
 **Бот** (`telegram-bot/index.ts`):
+- Нижнее меню (`MAIN_KEYBOARD`): кнопки «Создать билет», «Проверить бланки», «Взять шаблоны» — `web_app` с адресом `/tg?go=ticket|check|templates`; параметр `go` читает `src/tg/TgApp.tsx` и сразу открывает раздел. Синяя кнопка меню чата — «Камера», открывает `/tg?go=check` (проверка бланков); задаётся в `restoreBuilderButton` (вызывается из `screenStart`). Пользователю без привязки аккаунта (`sendUnlinked`) меню и синяя кнопка не показываются: ответ уходит с `remove_keyboard`, кнопка скрывается `hideBuilderButton`. Кнопки «Быстрый билет» в меню нет; `ACT:QUICK`/`Q:*` остались только для старых сообщений в чатах.
 - Состояние лежит в `telegram_sessions.state`. Шаги: `subject` → `chapters` → `topics` → `settings` → `lang`.
 - Префиксы `callback_data`:
   - `ACT:QUICK`, `ACT:HISTORY`, `ACT:UNLINK` — действия;
