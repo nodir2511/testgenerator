@@ -143,11 +143,14 @@ interface State {
   settings: T.Settings;
   awaiting: null | 'test' | 'matching' | 'open' | 'tickets' | 'title';
   busyAt?: number;
+  /** версия меню, которую видит пользователь (MENU_V): закреплённое сообщение, синяя кнопка */
+  menuV?: number;
 }
+const MENU_V = 2;
 
 const freshState = (settings?: T.Settings): State => ({
   step: 'subject', chapterIds: [], topicIds: [], topicSel: [], topicCh: 0,
-  settings: settings ?? { ...T.DEFAULT_SETTINGS }, awaiting: null,
+  settings: settings ?? { ...T.DEFAULT_SETTINGS }, awaiting: null, menuV: MENU_V,
 });
 
 async function loadState(chat: number): Promise<State> {
@@ -225,8 +228,12 @@ async function screenStart(chat: number, user: any) {
     reply_markup: MAIN_KEYBOARD,
   });
 
-  // Закреплённое сообщение: inline-кнопки открывают нужный раздел мини-приложения с одного нажатия
-  // (из кнопок обычной клавиатуры вход не проходит: Telegram не передаёт им initData)
+  return pinQuickAccess(chat);
+}
+
+/** Закреплённое сообщение «Быстрый доступ»: inline-кнопки открывают нужный раздел мини-приложения с одного нажатия
+ *  (из кнопок обычной клавиатуры вход не проходит: Telegram не передаёт им initData). Запоминает, что меню обновлено. */
+async function pinQuickAccess(chat: number) {
   const kb = [
     [{ text: '📝 Создать билет', web_app: { url: appUrl('ticket') } }],
     [{ text: '✅ Проверить бланки', web_app: { url: appUrl('check') } }],
@@ -244,8 +251,21 @@ async function screenStart(chat: number, user: any) {
       await tg('unpinAllChatMessages', { chat_id: chat });
       await tg('pinChatMessage', { chat_id: chat, message_id: msgId, disable_notification: true });
     } catch (e) { console.warn('pin quick access', (e as Error).message); }
+    const st = await loadState(chat);
+    await saveState(chat, { ...st, menuV: MENU_V });
   }
   return sent;
+}
+
+/** Старый пользователь пишет боту впервые после обновления меню: синяя кнопка и закреплённое сообщение подтягиваются сами.
+ *  Нижнюю клавиатуру обновит обычный ответ бота (send() всегда прикладывает MAIN_KEYBOARD). */
+async function migrateMenu(chat: number) {
+  const { data } = await sb.from('telegram_sessions').select('state').eq('chat_id', chat).maybeSingle();
+  if ((data?.state as State | undefined)?.menuV === MENU_V) return;
+  try {
+    await restoreBuilderButton(chat);
+    await pinQuickAccess(chat);
+  } catch (e) { console.warn('migrateMenu', (e as Error).message); }
 }
 
 async function screenProfile(chat: number, user: any) {
@@ -746,6 +766,7 @@ async function onMessage(m: any) {
   }
 
   const user = await linkedUser(chat);
+  if (user && !text.startsWith('/start')) await migrateMenu(chat);
   if (!user) {
     return sendUnlinked(chat, '👋 <b>Аккаунт не привязан.</b>\n\nНажмите на сайте значок <b>Telegram</b>, получите код привязки и отправьте мне:\n<code>/start КОД</code>');
   }
@@ -853,6 +874,7 @@ async function onCallback(cb: any) {
 
   const user = await linkedUser(chat);
   if (!user) return send(chat, 'Сначала привяжите аккаунт: <code>/start КОД</code>');
+  await migrateMenu(chat);
   const st = await loadState(chat);
 
   if (data.startsWith('L:') && st.busyAt && Date.now() - st.busyAt < 180000) return;
