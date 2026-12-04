@@ -28,12 +28,19 @@ const sb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession
 const API = `https://api.telegram.org/bot${BOT_TOKEN}`;
 
 // ---------------- Постоянное нижнее меню (Reply Keyboard) ----------------
-// Кнопки с web_app открывают мини-приложение сразу в нужном разделе (параметр ?go=, его читает src/tg/TgApp.tsx)
+// Адрес мини-приложения с нужным разделом (параметр ?go=, его читает src/tg/TgApp.tsx).
+// Открывать его можно только из синей кнопки меню и из встроенных (inline) кнопок: кнопка обычной клавиатуры
+// не передаёт подписанный initData, и вход не проходит. Поэтому нижние кнопки — обычный текст, а бот отвечает inline-кнопкой.
 const appUrl = (go?: 'ticket' | 'check' | 'templates') => (go ? `${APP_URL}${APP_URL.includes('?') ? '&' : '?'}go=${go}` : APP_URL);
+const MINIAPP_BUTTONS: Record<string, { go: 'ticket' | 'check' | 'templates'; text: string; button: string }> = {
+  '📝 Создать билет': { go: 'ticket', text: '📝 <b>Создать билет</b>\n\nНажмите кнопку — откроется выбор предмета.', button: '📝 Создать билет' },
+  '✅ Проверить бланки': { go: 'check', text: '✅ <b>Проверка бланков</b>\n\nНажмите кнопку и сфотографируйте заполненный бланк.', button: '✅ Проверить бланки' },
+  '🖨️ Взять шаблоны': { go: 'templates', text: '🖨️ <b>Шаблоны бланков</b>\n\nНажмите кнопку — откроются бланки ответов для печати.', button: '🖨️ Взять шаблоны' },
+};
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: '📝 Создать билет', web_app: { url: appUrl('ticket') } }],
-    [{ text: '✅ Проверить бланки', web_app: { url: appUrl('check') } }, { text: '🖨️ Взять шаблоны', web_app: { url: appUrl('templates') } }],
+    [{ text: '📝 Создать билет' }],
+    [{ text: '✅ Проверить бланки' }, { text: '🖨️ Взять шаблоны' }],
     [{ text: '📝 Пошагово в чате' }, { text: '📂 Мои билеты' }],
     [{ text: 'ℹ️ Профиль и лимиты' }],
     [{ text: '🆕 Что нового' }, { text: '❓ Помощь' }],
@@ -740,6 +747,15 @@ async function onMessage(m: any) {
   // старая кнопка «Быстрый билет» на устаревшей клавиатуре: обновляем меню
   if (text === '⚡ Быстрый билет' || text === '/quick') {
     return screenStart(chat, user);
+  }
+  const go = MINIAPP_BUTTONS[text];
+  if (go) {
+    return tg('sendMessage', {
+      chat_id: chat,
+      text: go.text,
+      parse_mode: 'HTML',
+      reply_markup: { inline_keyboard: [[{ text: go.button, web_app: { url: appUrl(go.go) } }]] },
+    });
   }
   if (text === '📂 Мои билеты' || text === '/history') {
     return screenMyTickets(chat, user);
