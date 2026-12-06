@@ -19,6 +19,7 @@ import { applyRescored, compText, count, nextReady, parseLastSource, queueNote, 
 import { savedTitle } from './check/session';
 import { confirmDialog, hasNativeBack, useBack, useClosingGuard } from './check/telegram';
 import './check/check.css';
+import { isReportableError } from '../lib/errors';
 
 // Раздел «Проверка» мини-приложения: фото бланка → ответы → баллы. Здесь — переходы между экранами, сами экраны в check/.
 // Ключ берётся из набора билетов, вводится вручную или читается с фото эталонного бланка — с камеры или из галереи (один билет — одно фото).
@@ -112,7 +113,12 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
 
   const viewName = useRef<View['name']>('home');
   const go = (v: View) => { viewName.current = v.name; editDirty.current = false; setError(''); setDebug(''); setView(v); setLive(false); window.scrollTo(0, 0); if (v.name !== 'scan' && v.name !== 'review') setToast(null); };
-  const fail = (e: unknown) => { haptic('err'); setError((e as Error).message || 'Ошибка'); };
+  const fail = (e: unknown) => {
+    haptic('err');
+    setError((e as Error).message || 'Ошибка');
+    // Сбой, а не наша подсказка на русском, — в журнал ошибок (сводка главному админу в Telegram)
+    if (isReportableError(e)) void import('../lib/errorReporter').then((m) => m.reportError(e, 'проверка бланков')).catch(() => undefined);
+  };
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'center' }); }, [error]);
 

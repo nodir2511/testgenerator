@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2, RefreshCw, X } from 'lucide-react';
 import { FormattedText } from './FormulaEditor';
 import { isEmptySnapshot, TYPE_LABEL } from '../lib/questionSwap';
+import { ReportQuestionButton } from './ReportQuestionButton';
 // то же правило, что `isEnglishSubject` в docxExport (сам модуль подгружается лениво)
 const isEnglishSubject = (n: string) => /англ|инглис|english/i.test(n || '');
 
@@ -130,6 +131,20 @@ const QuestionView: React.FC<{ snap: any; n: number; lang: Lang; showAnswers: bo
     </>
   );
 
+  // Флажок «Сообщить об ошибке» справа от вопроса: снимок хранит id вопроса банка
+  const reportId = typeof snap.id === 'string' ? snap.id : null;
+  const withReport = (main: React.ReactNode) => reportId ? (
+    <div className="flex items-start gap-1">
+      <div className="min-w-0 flex-1">{main}</div>
+      <ReportQuestionButton
+        questionId={reportId}
+        source="ticket"
+        n={n}
+        className="w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-slate-400 hover:text-amber-700 hover:bg-amber-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      />
+    </div>
+  ) : main;
+
   return (
     <div className="space-y-2">
       {passage && (
@@ -138,7 +153,7 @@ const QuestionView: React.FC<{ snap: any; n: number; lang: Lang; showAnswers: bo
           <div className="whitespace-pre-line text-slate-800"><FormattedText text={passage.content || ''} /></div>
         </div>
       )}
-      {actions ? (
+      {withReport(actions ? (
         <div className="flex items-start gap-1.5">
           <SwapButton a={actions} n={n} />
           <div
@@ -153,7 +168,7 @@ const QuestionView: React.FC<{ snap: any; n: number; lang: Lang; showAnswers: bo
             {body}
           </div>
         </div>
-      ) : body}
+      ) : body)}
     </div>
   );
 };

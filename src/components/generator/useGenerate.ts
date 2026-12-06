@@ -252,6 +252,7 @@ export function useGenerate(deps: GenerateDeps) {
 
       queryClient.invalidateQueries({ queryKey: ['saved_ticket_batches'] });
       queryClient.invalidateQueries({ queryKey: ['recent_batches'] });
+      queryClient.invalidateQueries({ queryKey: ['first_steps'] });
     } catch (err: any) {
       notifyError(err, 'Не удалось сгенерировать билеты');
     } finally {

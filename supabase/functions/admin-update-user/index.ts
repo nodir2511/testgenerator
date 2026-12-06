@@ -11,9 +11,12 @@
 // Деплой: supabase functions deploy admin-update-user
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { logServerError } from '../_shared/serverErrors.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+// Клиент только для журнала ошибок (logServerError): основной создаётся внутри запроса
+const logSb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -137,6 +140,7 @@ Deno.serve(async (req) => {
     return json({ id: userId, changed });
   } catch (err) {
     console.error('admin-update-user', err);
+    await logServerError(logSb, 'admin-update-user', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });

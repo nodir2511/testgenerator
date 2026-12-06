@@ -58,11 +58,36 @@ export function explainError(err: unknown, action = 'Не удалось вып�
   return { title: action, reason, details: raw || undefined };
 }
 
+/**
+ * Стоит ли записать показанную пользователю ошибку в журнал ошибок (client_errors).
+ * Не пишутся: обрыв связи, устаревший вход, отменённый запрос и сообщения на русском —
+ * это наши проверки и лимиты, написанные для человека, а не сбои сайта.
+ */
+export function isReportableError(err: unknown): boolean {
+  const raw = errText(err);
+  if (!raw.trim()) return false;
+  const low = raw.toLowerCase();
+  const status = Number((err as { status?: number } | null)?.status ?? 0);
+  // Камера: пользователь не дал доступ или камеры нет — не сбой сайта
+  const name = String((err as { name?: string } | null)?.name ?? '');
+  if (name === 'NotAllowedError' || name === 'NotFoundError' || name === 'AbortError') return false;
+  if (/failed to fetch|networkerror|load failed|network request failed|abort/.test(low)) return false;
+  if (low.includes('jwt') || low.includes('not authenticated') || low.includes('refresh token') || status === 401) return false;
+  return !/[а-яё]/i.test(raw);
+}
+
+// Куда отправлять показанные ошибки (ставит installGlobalErrorReporting; тут без импорта клиента базы)
+let shownErrorSink: ((err: unknown, action: string) => void) | null = null;
+export function setShownErrorSink(sink: ((err: unknown, action: string) => void) | null) { shownErrorSink = sink; }
+
 // Показать предупреждение (подхватывает ErrorToaster)
 export const ERROR_EVENT = 'app:error';
 export function notifyError(err: unknown, action?: string) {
   const info = explainError(err, action);
   console.error(info.title, err);
+  if (shownErrorSink && isReportableError(err)) {
+    try { shownErrorSink(err, info.title); } catch { /* журнал не должен мешать показу */ }
+  }
   window.dispatchEvent(new CustomEvent<ExplainedError>(ERROR_EVENT, { detail: info }));
 }
 

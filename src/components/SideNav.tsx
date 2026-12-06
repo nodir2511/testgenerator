@@ -9,6 +9,8 @@ export interface SideNavItem {
   icon: ComponentType<{ className?: string }>;
   /** Открывается в новой вкладке (например, «Своя игра») */
   external?: boolean;
+  /** Число рядом с пунктом (например, новые сообщения) */
+  badge?: number;
 }
 export interface SideNavGroup { title: string; items: SideNavItem[] }
 
@@ -58,6 +60,14 @@ export function SideNav({ groups, activeId, onSelect, collapsed, onToggle }: {
                       <Icon className={cn('w-5 h-5 shrink-0', active ? 'text-primary' : 'text-slate-500')} />
                       {!collapsed && <span className="flex-1 min-w-0 truncate">{item.label}</span>}
                       {!collapsed && item.external && <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden />}
+                      {item.badge ? (
+                        <span
+                          className={cn('rounded-full bg-amber-500 text-white text-xs font-bold tabular-nums text-center', collapsed ? 'absolute top-1 right-1 min-w-[18px] h-[18px] px-1 leading-[18px]' : 'min-w-[20px] h-5 px-1.5 leading-5')}
+                          aria-label={`новых: ${item.badge}`}
+                        >
+                          {item.badge > 99 ? '99+' : item.badge}
+                        </span>
+                      ) : null}
                     </button>
                   </li>
                 );

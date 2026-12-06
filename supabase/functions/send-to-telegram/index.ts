@@ -10,9 +10,12 @@
 // Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { logServerError } from '../_shared/serverErrors.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+// Клиент только для журнала ошибок (logServerError): основной создаётся внутри запроса
+const logSb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN')!;
 
 const MAX_BYTES = 45 * 1024 * 1024; // Telegram принимает от бота до 50 МБ
@@ -87,6 +90,7 @@ Deno.serve(async (req) => {
     return json({ ok: true });
   } catch (err) {
     console.error('send-to-telegram', err);
+    await logServerError(logSb, 'send-to-telegram', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });

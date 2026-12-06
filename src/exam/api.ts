@@ -103,3 +103,5 @@ export const apiAdvance = (code: string, pos: number) => examApi<{ ok: boolean; 
 export const apiCopy = (code: string) => examApi<{ ok: boolean }>('copy', { code }, { keepalive: true });
 export const apiSubmit =(code: string) => examApi<{ score: number; max: number; now?: number }>('submit', { code });
 export const apiReview = (code: string) => examApi<{ questions: ReviewItem[] }>('review', { code });
+/** «Сообщить об ошибке» в вопросе из разбора */
+export const apiReport = (code: string, tqId: string, message: string) => examApi<{ ok: boolean }>('report', { code, tqId, message });

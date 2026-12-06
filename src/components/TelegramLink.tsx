@@ -7,6 +7,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useDialog } from '../hooks/useDialog';
 import { confirmAction } from '../lib/confirm';
 import { Button, IconButton } from './ui';
+import { FIRST_STEPS_KEY, OPEN_TELEGRAM_EVENT } from './FirstSteps';
 
 const BOT_USERNAME = import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined;
 
@@ -24,6 +25,13 @@ export const TelegramLink: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  // «Первые шаги» просят открыть окно; кнопок две (шапка компьютера и телефона) — открывает только видимая
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const onOpen = () => { if (trigger.current?.offsetParent) setOpen(true); };
+    window.addEventListener(OPEN_TELEGRAM_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_TELEGRAM_EVENT, onOpen);
+  }, []);
 
   const { data: linked } = useQuery({
     queryKey: ['telegram_link', user?.id],
@@ -71,8 +79,9 @@ export const TelegramLink: React.FC = () => {
   const wasLinked = useRef(linked);
   useEffect(() => {
     if (linked && !wasLinked.current && code) setCode(null);
+    if (linked !== wasLinked.current) queryClient.invalidateQueries({ queryKey: [FIRST_STEPS_KEY] });
     wasLinked.current = linked;
-  }, [linked, code]);
+  }, [linked, code, queryClient]);
 
   const unlink = async () => {
     if (!(await confirmAction({
@@ -90,6 +99,7 @@ export const TelegramLink: React.FC = () => {
   return (
     <>
       <button
+        ref={trigger}
         onClick={() => setOpen(true)}
         data-tip="telegram-link"
         className="p-2 text-slate-500 hover:text-indigo-600 rounded-xl transition min-h-[40px]"

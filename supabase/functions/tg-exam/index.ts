@@ -31,6 +31,7 @@
 // initData и токены не логируются.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { logServerError } from '../_shared/serverErrors.ts';
 import {
   awayMs, awayUsed, AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, chunkLines, inviteTargets, inviteText, closedSummary, examLang, LINK_SEND_BUTTON, linkSendText, pickVariant, publicSnapshot, reviewButtonText, reviewHead, reviewJustSent, reviewLines, reviewSnapshot, scoreAttempt,
   sessionEnd, sessionPhase, shuffleOptions, tgPlain,
@@ -179,10 +180,12 @@ async function finishExpired(l: Link, now: Date, cache: QCache) {
         await finalize(a, cache);
       } catch (e) {
         console.error('tg-exam finalize', a.id, e instanceof Error ? e.message : (e as any)?.message ?? e);
+        await logServerError(sb, 'tg-exam', 'finalize', e);
       }
     }
   } catch (e) {
     console.error('tg-exam finishExpired', e instanceof Error ? e.message : (e as any)?.message ?? e);
+    await logServerError(sb, 'tg-exam', 'finishExpired', e);
   }
 }
 
@@ -496,6 +499,9 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
       return json({ score: done.score ?? 0, max: done.max_score ?? 0, now: Date.now() });
     }
 
+    case 'report':
+      return await studentReport(l, a, body, tgUser);
+
     case 'review': {
       if (!a?.finished_at || !l.review_sent_at || !inSession(a, l)) {
         return json({ error: 'review_not_ready', message: 'Разбор появится, когда преподаватель его отправит.' }, 403);
@@ -513,6 +519,42 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
     }
   }
   return json({ error: 'Неизвестное действие' }, 400);
+}
+
+/** Сколько сообщений об ошибках ученик может оставить по одному запуску */
+const REPORTS_PER_ATTEMPT = 10;
+
+/**
+ * «Сообщить об ошибке» из разбора: только после отправки разбора и только о вопросе своего билета.
+ * Сообщение видит тот, кто правит предмет вопроса (сайт, «Сообщения об ошибках»).
+ */
+async function studentReport(l: Link, a: Attempt | null, body: any, tgUser: TgInitUser): Promise<Response> {
+  if (!a?.finished_at || !l.review_sent_at || !inSession(a, l)) {
+    return json({ error: 'review_not_ready', message: 'Разбор появится, когда преподаватель его отправит.' }, 403);
+  }
+  const message = typeof body.message === 'string' ? body.message.trim() : '';
+  if (message.length < 3 || message.length > 1000) {
+    return json({ error: 'bad_report', message: 'Опишите ошибку (от 3 до 1000 знаков).' }, 400);
+  }
+  const tqId = typeof body.tqId === 'string' ? body.tqId : '';
+  const { data: tq, error: tqErr } = await sb.from('ticket_questions')
+    .select('question_id, question:questions(subject_id)')
+    .eq('id', tqId).eq('ticket_id', a.ticket_id).maybeSingle();
+  if (tqErr && tqErr.code !== '22P02') throw tqErr; // 22P02 — не uuid: такого вопроса нет
+  const subjectId = (tq as any)?.question?.subject_id ?? null;
+  if (!tq?.question_id || !subjectId) return json({ error: 'report_no_question', message: 'Этот вопрос отметить нельзя.' }, 404);
+  const { count, error: cErr } = await sb.from('question_reports')
+    .select('id', { count: 'exact', head: true }).eq('exam_code', l.code).eq('tg_user_id', tgUser.id);
+  if (cErr) throw cErr;
+  if ((count ?? 0) >= REPORTS_PER_ATTEMPT) {
+    return json({ error: 'report_limit', message: 'По этому билету отправлено слишком много сообщений.' }, 429);
+  }
+  const { error } = await sb.from('question_reports').insert({
+    question_id: tq.question_id, subject_id: subjectId, source: 'exam', message,
+    reporter_name: a.student_name, exam_code: l.code, tg_user_id: tgUser.id,
+  });
+  if (error) throw error;
+  return json({ ok: true });
 }
 
 // ---------------- Действия преподавателя ----------------
@@ -615,7 +657,7 @@ async function teacherAction(action: string, body: any, userId: string): Promise
   return json({ error: 'Неизвестное действие' }, 400);
 }
 
-const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'copy', 'advance', 'submit', 'review']);
+const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'copy', 'advance', 'submit', 'review', 'report']);
 const TEACHER_ACTIONS = new Set(['review_send', 'link_send', 'invite_send', 'notify_closed']);
 
 Deno.serve(async (req) => {
@@ -650,6 +692,7 @@ Deno.serve(async (req) => {
   } catch (err) {
     // Ошибки базы безопасны для журнала; сетевые ошибки Telegram сюда не доходят (см. tgCall)
     console.error('tg-exam', err instanceof Error ? err.message : err);
+    await logServerError(sb, 'tg-exam', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });
