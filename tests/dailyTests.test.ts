@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canEditDailyKey, dailyGroups, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../supabase/functions/_shared/dailyTests';
+import { canEditDailyKey, dailyGroups, dailyKeys, batchStats, checkDays, inCheckDay, dailyStats, keyOfSnapshots, withKey } from '../supabase/functions/_shared/dailyTests';
 import type { Answers, TicketKey } from '../supabase/functions/_shared/omrScore';
 
 let uid = 0;
@@ -157,5 +157,53 @@ describe('dailyGroups: каталог предмета', () => {
 
   it('пустая строка времени считается «без времени»', () => {
     expect(dailyGroups([row('a', 'intensive', '  ', 'У', 'Т', 1)])[0].slots[0].slot).toBeNull();
+  });
+});
+
+describe('batchStats (разбор набора билетов по месту в билете)', () => {
+  // билет: места 1–2 — тесты, 3 — открытый; у каждого билета свои вопросы, тема места общая
+  const mk = (ticket: number, topics: string[], key: Array<number | null>) => [
+    { ...test(key[0] as any), topic_name: topics[0] }, { ...test(key[1] as any), topic_name: topics[1] }, { ...open(5), topic_name: topics[2] },
+  ].map((snapshot, i) => ({ variant: ticket, position: i + 1, question_id: `t${ticket}q${i + 1}`, snapshot }));
+  const items = [...mk(1, ['Кислоты', 'Соли', 'Расчёты'], [0, 1, 0]), ...mk(2, ['Кислоты', 'Соли', 'Расчёты'], [0, 1, 0])];
+  const c = (ticket: number, t: Array<string | null>, ok: boolean[], o = '5', okO = true) =>
+    ({ ticket, answers: { tests: t, matching: [], open: [o] } as Answers, ok: { tests: ok, matching: [], open: [okO] } });
+
+  it('своды по месту: ошибки разных билетов складываются, худшее место первым, подпись — тема', () => {
+    const rows = batchStats([
+      c(1, ['A', 'C'], [true, false]), c(1, ['B', 'C'], [false, false]),
+      c(2, ['A', 'D'], [true, false]), c(2, ['A', 'B'], [true, true]),
+    ], items);
+    expect(rows.map((r) => r.position)).toEqual([2, 1, 3]);
+    expect(rows[0]).toMatchObject({ position: 2, topic: 'Соли', answered: 4, wrong: 3, noKey: false });
+    expect(rows[1]).toMatchObject({ position: 1, topic: 'Кислоты', answered: 4, wrong: 1 });
+    expect(rows[2]).toMatchObject({ position: 3, answered: 4, wrong: 0, topic: 'Расчёты' });
+  });
+  it('внутри места — только вопросы с ошибками, у каждого свой частый неверный ответ', () => {
+    const rows = batchStats([c(1, ['A', 'C'], [true, false]), c(1, ['A', 'C'], [true, false]), c(2, ['A', 'D'], [true, false])], items);
+    const p2 = rows.find((r) => r.position === 2)!;
+    expect(p2.questions.map((q) => [q.questionId, q.wrong, q.topWrong])).toEqual([['t1q2', 2, 'C'], ['t2q2', 1, 'D']]);
+    expect(rows.find((r) => r.position === 3)!.questions).toEqual([]);
+  });
+  it('нет работ — места есть, ответов нет', () => {
+    const rows = batchStats([], items);
+    expect(rows).toHaveLength(3);
+    expect(rows.every((r) => r.answered === 0 && r.wrong === 0)).toBe(true);
+  });
+});
+
+describe('checkDays / inCheckDay (дни съёмки набора)', () => {
+  // UTC+5: 2026-12-04T20:30Z уже 5 декабря по местному времени
+  const at = ['2026-12-04T10:00:00Z', '2026-12-04T20:30:00Z', '2026-12-05T03:00:00Z', '2026-12-01T08:00:00Z'];
+  it('группирует по местным дням, свежие дни первыми', () => {
+    expect(checkDays(at, -300)).toEqual([{ day: '2026-12-05', count: 2 }, { day: '2026-12-04', count: 1 }, { day: '2026-12-01', count: 1 }]);
+  });
+  it('без смещения — по UTC', () => {
+    expect(checkDays(at, 0).map((d) => d.day)).toEqual(['2026-12-05', '2026-12-04', '2026-12-01']);
+    expect(checkDays(at, 0)[1].count).toBe(2);
+  });
+  it('inCheckDay сверяет день с учётом смещения', () => {
+    expect(inCheckDay('2026-12-04T20:30:00Z', '2026-12-05', -300)).toBe(true);
+    expect(inCheckDay('2026-12-04T20:30:00Z', '2026-12-04', -300)).toBe(false);
   });
 });
