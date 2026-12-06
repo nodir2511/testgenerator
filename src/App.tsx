@@ -15,6 +15,7 @@ const GamesView = lazy(() => import('./components/GamesView').then((m) => ({ def
 const ReleasesView = lazy(() => import('./components/ReleasesView').then((m) => ({ default: m.ReleasesView })));
 const QuestionUsageView = lazy(() => import('./components/QuestionUsageView').then((m) => ({ default: m.QuestionUsageView })));
 const QualityView = lazy(() => import('./components/QualityView').then((m) => ({ default: m.QualityView })));
+const QuestionReportsView = lazy(() => import('./components/QuestionReportsView').then((m) => ({ default: m.QuestionReportsView })));
 const ExamsView = lazy(() => import('./components/ExamsView').then((m) => ({ default: m.ExamsView })));
 const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
 import { AuthModal } from './components/AuthModal';
@@ -24,6 +25,7 @@ import { TelegramLink } from './components/TelegramLink';
 import { useDialog } from './hooks/useDialog';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { TipPopup } from './components/TipPopup';
+import { FirstSteps } from './components/FirstSteps';
 import { tipKeyOfTab } from './lib/tips';
 import { confirmAction } from './lib/confirm';
 import { SideNav, type SideNavGroup } from './components/SideNav';
@@ -50,16 +52,24 @@ import {
   Loader2,
   MoreHorizontal,
   Rocket,
-  ChevronRight
+  ChevronRight,
+  Flag
 } from 'lucide-react';
 import { IconButton } from './components/ui';
+import { useQuery } from '@tanstack/react-query';
+import { countOpenReports } from './lib/questionReports';
 
-type TabType = 'questions' | 'taxonomy' | 'generator' | 'saved_tickets' | 'bulk_import' | 'users' | 'stats' | 'usage' | 'quality' | 'trash' | 'cluster' | 'releases' | 'games' | 'exams';
+/** Число новых сообщений рядом с пунктом меню */
+const NavBadge = ({ n }: { n?: number }) => n ? (
+  <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-xs font-bold leading-5 text-center tabular-nums" aria-label={`новых: ${n}`}>{n > 99 ? '99+' : n}</span>
+) : null;
+
+type TabType = 'questions' | 'taxonomy' | 'generator' | 'saved_tickets' | 'bulk_import' | 'users' | 'stats' | 'usage' | 'quality' | 'trash' | 'cluster' | 'releases' | 'games' | 'exams' | 'reports';
 
 // Раздел виден в адресе (#archive и т. п.): работает кнопка «Назад» на телефоне, на раздел можно дать ссылку
 const TAB_HASH: Record<TabType, string> = {
   generator: 'generator', saved_tickets: 'archive', questions: 'questions', taxonomy: 'taxonomy',
-  bulk_import: 'import', users: 'users', stats: 'stats', usage: 'usage', quality: 'quality', trash: 'trash', cluster: 'cluster', releases: 'news', games: 'games', exams: 'exams',
+  bulk_import: 'import', users: 'users', stats: 'stats', usage: 'usage', quality: 'quality', trash: 'trash', cluster: 'cluster', releases: 'news', games: 'games', exams: 'exams', reports: 'reports',
 };
 const tabFromHash = (hash: string): TabType | null => {
   const key = hash.replace(/^#/, '').split('/')[0];
@@ -81,13 +91,15 @@ export const App: React.FC = () => {
     const fromHash = tabFromHash(window.location.hash);
     if (fromHash) return fromHash;
     const saved = localStorage.getItem('examiner_active_tab');
-    const validTabs: TabType[] = ['questions', 'taxonomy', 'generator', 'saved_tickets', 'bulk_import', 'users', 'stats', 'usage', 'quality', 'trash', 'cluster', 'releases', 'games', 'exams'];
+    const validTabs: TabType[] = ['questions', 'taxonomy', 'generator', 'saved_tickets', 'bulk_import', 'users', 'stats', 'usage', 'quality', 'trash', 'cluster', 'releases', 'games', 'exams', 'reports'];
     return (validTabs.includes(saved as TabType)) ? (saved as TabType) : 'generator';
   });
   const adminOnlyTabs: TabType[] = ['users', 'stats', 'trash'];
-  const staffOnlyTabs: TabType[] = ['taxonomy', 'bulk_import', 'quality'];
+  const staffOnlyTabs: TabType[] = ['taxonomy', 'bulk_import', 'quality', 'reports'];
   const ownerOnlyTabs: TabType[] = ['cluster', 'usage'];
   const isGameOnly = profile?.role === 'game_teacher';
+  // Новые сообщения об ошибках в вопросах — значок у пункта меню (видят те, кто правит предметы)
+  const { data: openReports = 0 } = useQuery({ queryKey: ['question_reports', 'count'], queryFn: countOpenReports, enabled: !!user && isStaff, staleTime: 5 * 60_000, refetchInterval: 5 * 60_000 });
   const currentTab: TabType = isGameOnly ? 'games' : (!isAdmin && adminOnlyTabs.includes(activeTab)) || (!isStaff && staffOnlyTabs.includes(activeTab)) || (!isOwner && ownerOnlyTabs.includes(activeTab)) ? 'generator' : activeTab;
 
   // Вкладок администрирования больше, чем помещается на телефоне: полосу можно листать, активная вкладка всегда в кадре
@@ -217,7 +229,7 @@ export const App: React.FC = () => {
     { id: 'generator', label: 'Генератор билетов', icon: Sparkles },
     { id: 'saved_tickets', label: 'Архив билетов', icon: FileCheck2 },
     { id: 'exams', label: 'Билеты классу', icon: Rocket },
-    ...(isStaff ? [{ id: 'bulk_import', label: 'Массовый импорт', icon: Upload }, { id: 'quality', label: 'Качество банка', icon: ShieldCheck }] : []),
+    ...(isStaff ? [{ id: 'bulk_import', label: 'Массовый импорт', icon: Upload }, { id: 'quality', label: 'Качество банка', icon: ShieldCheck }, { id: 'reports', label: 'Сообщения об ошибках', icon: Flag, badge: openReports }] : []),
     ...(isOwner ? [{ id: 'cluster', label: 'Экзамен-кластер', icon: BookOpen }] : []),
     ...(isAdmin ? [{ id: 'admin', label: 'Администрирование', icon: Users }] : []),
     { id: 'games', label: 'Игры', icon: Gamepad2 },
@@ -231,7 +243,7 @@ export const App: React.FC = () => {
     ] },
     { title: 'Вопросы', items: [
       { id: 'questions', label: 'Банк вопросов', icon: FileQuestion },
-      ...(isStaff ? [{ id: 'taxonomy', label: 'Предметы и темы', icon: Layers }, { id: 'bulk_import', label: 'Массовый импорт', icon: Upload }, { id: 'quality', label: 'Качество банка', icon: ShieldCheck }] : []),
+      ...(isStaff ? [{ id: 'taxonomy', label: 'Предметы и темы', icon: Layers }, { id: 'bulk_import', label: 'Массовый импорт', icon: Upload }, { id: 'quality', label: 'Качество банка', icon: ShieldCheck }, { id: 'reports', label: 'Сообщения об ошибках', icon: Flag, badge: openReports }] : []),
     ] },
     ...(isAdmin ? [{ title: 'Администрирование', items: [
       { id: 'users', label: 'Пользователи', icon: Users },
@@ -421,6 +433,7 @@ export const App: React.FC = () => {
                 >
                   <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-indigo-600' : 'text-slate-500'}`} />
                   <span>{item.label}</span>
+                  <NavBadge n={(item as { badge?: number }).badge} />
                 </button>
               );
             })}
@@ -491,6 +504,7 @@ export const App: React.FC = () => {
                     <div className="flex items-center space-x-3">
                       <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-500'}`} />
                       <span>{item.label}</span>
+                      <NavBadge n={(item as { badge?: number }).badge} />
                     </div>
                     <ChevronRight className={`w-4 h-4 ${isActive ? 'text-indigo-200' : 'text-slate-500'}`} />
                   </button>
@@ -580,6 +594,7 @@ export const App: React.FC = () => {
               />
             )}
             {currentTab === 'taxonomy' && <TaxonomyManager />}
+            {currentTab === 'generator' && !isGameOnly && <FirstSteps onGoExams={() => goTab('exams')} />}
             {currentTab === 'generator' && <TicketGenerator />}
             {currentTab === 'saved_tickets' && <SavedTicketsView />}
             {currentTab === 'bulk_import' && (
@@ -589,6 +604,7 @@ export const App: React.FC = () => {
             {currentTab === 'stats' && <StatsView />}
             {currentTab === 'usage' && isOwner && <QuestionUsageView />}
             {currentTab === 'quality' && isStaff && <QualityView />}
+            {currentTab === 'reports' && isStaff && <QuestionReportsView onEditQuestion={handleEditQuestion} />}
             {currentTab === 'trash' && <TrashView />}
             {currentTab === 'cluster' && isOwner && <ClusterExam />}
             {currentTab === 'exams' && <ExamsView />}

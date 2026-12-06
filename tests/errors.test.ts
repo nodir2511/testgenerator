@@ -33,3 +33,30 @@ describe('passwordErrorText', () => {
     expect(passwordErrorText({ message: 'boom' })).toMatch(/Не удалось сменить пароль/);
   });
 });
+
+describe('isReportableError — какие показанные ошибки пишутся в журнал', () => {
+  it('сбои базы и неожиданные ошибки пишутся', async () => {
+    const { isReportableError } = await import('../src/lib/errors');
+    expect(isReportableError({ message: 'permission denied for table question_reports', code: '42501' })).toBe(true);
+    expect(isReportableError(new Error('Cannot read properties of undefined'))).toBe(true);
+    expect(isReportableError({ message: 'canceling statement due to statement timeout', code: '57014' })).toBe(true);
+  });
+  it('обрыв связи, вход, отмена и наши сообщения на русском не пишутся', async () => {
+    const { isReportableError } = await import('../src/lib/errors');
+    expect(isReportableError(new Error('Failed to fetch'))).toBe(false);
+    expect(isReportableError(new Error('TypeError: Load failed'))).toBe(false);
+    expect(isReportableError({ message: 'JWT expired', status: 401 })).toBe(false);
+    expect(isReportableError(new Error('The user aborted a request.'))).toBe(false);
+    expect(isReportableError(new Error('Дневной лимит исчерпан: 5 генераций в сутки.'))).toBe(false);
+    expect(isReportableError(null)).toBe(false);
+    expect(isReportableError('')).toBe(false);
+  });
+});
+
+describe('isReportableError — камера', () => {
+  it('отказ в доступе к камере и отсутствие камеры не пишутся', async () => {
+    const { isReportableError } = await import('../src/lib/errors');
+    expect(isReportableError(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))).toBe(false);
+    expect(isReportableError(Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' }))).toBe(false);
+  });
+});

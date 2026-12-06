@@ -10,6 +10,7 @@
 // Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { logServerError } from '../_shared/serverErrors.ts';
 import * as T from '../_shared/ticketing.ts';
 import { allowedSubjectIds, generateAndSend, deliverBatch, limitsFor, linkedUser, resendBatch, sendDocument, userMessage, type Limits } from '../_shared/generate.ts';
 import { MATCHING_ROWS, blankFor, maxPoints, scoreAnswers, type Answers, type Composition, type TicketKey } from '../_shared/omrScore.ts';
@@ -229,6 +230,7 @@ Deno.serve(async (req) => {
           return json({ ok: true, missingAnswers: r.missingAnswers, keySent: r.keySent });
         } catch (e) {
           console.error('tg-app generate failed', e);
+          await logServerError(sb, 'tg-app', 'generate', e, user.id);
           return json({ error: userMessage(e, 'Не удалось создать билеты') }, 422);
         }
       }
@@ -240,6 +242,7 @@ Deno.serve(async (req) => {
           return json({ ok: true, missingAnswers: r.missingAnswers, keySent: r.keySent });
         } catch (e) {
           console.error('tg-app resend failed', e);
+          await logServerError(sb, 'tg-app', 'resend', e, user.id);
           return json({ error: userMessage(e, 'Не удалось отправить файл') }, 422);
         }
       }
@@ -409,6 +412,7 @@ Deno.serve(async (req) => {
           return json({ ok: true });
         } catch (e) {
           console.error('tg-app daily_send failed', e);
+          await logServerError(sb, 'tg-app', 'daily_send', e, user.id);
           return json({ error: userMessage(e, 'Не удалось отправить файл') }, 422);
         } finally {
           await sb.from('generation_locks').delete().eq('user_id', user.id);
@@ -532,6 +536,7 @@ Deno.serve(async (req) => {
           await sendDocument(BOT_TOKEN, tgUser.id, new Uint8Array(await res.arrayBuffer()), `${name}.pdf`, `🖨️ ${name}. Печать на A4, масштаб 100 %.`);
         } catch (e) {
           console.error('tg-app blank_send', e);
+          await logServerError(sb, 'tg-app', 'blank_send', e, user.id);
           return json({ error: userMessage(e, 'Не удалось отправить файл') }, 422);
         }
         return json({ ok: true });
@@ -569,6 +574,7 @@ Deno.serve(async (req) => {
     }
   } catch (err) {
     console.error('tg-app', err);
+    await logServerError(sb, 'tg-app', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });

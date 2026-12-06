@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
-import { ExamApiError, apiOpen, apiReview, apiStart, waitTelegram, type OpenResponse } from './api';
+import { ExamApiError, apiOpen, apiReport, apiReview, apiStart, waitTelegram, type OpenResponse } from './api';
 import { ExamTicket } from './ExamTicket';
 import { ExamLobby } from './ExamLobby';
 import { langName } from '../lib/examView';
@@ -89,10 +89,64 @@ function ReviewScreen({ title, lang, items, onBack }: { title: string; lang: Lan
       <h1>{t.reviewTitle(title)}</h1>
       {mistakes.length === 0 && <div className="exam-card"><b>{t.noMistakes}</b></div>}
       {mistakes.map(({ n, item }) => {
-        const node = <ReviewQuestion key={item.tqId} snap={item.snapshot} n={n} lang={lang} prevPassageId={prev} answer={item.answer} points={item.points} max={item.max} />;
+        const node = (
+          <React.Fragment key={item.tqId}>
+            <ReviewQuestion snap={item.snapshot} n={n} lang={lang} prevPassageId={prev} answer={item.answer} points={item.points} max={item.max} />
+            <ReportBox tqId={item.tqId} lang={lang} />
+          </React.Fragment>
+        );
         prev = item.snapshot?.passage?.id ?? null;
         return node;
       })}
+    </div>
+  );
+}
+
+/** «Сообщить об ошибке» под вопросом разбора: ученик пишет, что не так, сообщение уходит составителям вопросов */
+function ReportBox({ tqId, lang }: { tqId: string; lang: Lang }) {
+  const t = examTexts(lang);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [state, setState] = useState<'idle' | 'busy' | 'sent'>('idle');
+  const [err, setErr] = useState('');
+  if (state === 'sent') return <div className="hint" style={{ margin: '-6px 0 14px' }}>{t.reportSent}</div>;
+  if (!open) {
+    return (
+      <button type="button" className="exam-btn ghost small" style={{ margin: '-6px 0 14px' }} onClick={() => setOpen(true)}>
+        {t.reportButton}
+      </button>
+    );
+  }
+  const ok = text.trim().length >= 3;
+  const send = async () => {
+    if (!ok || state === 'busy') return;
+    setState('busy'); setErr('');
+    try {
+      await apiReport(CODE, tqId, text.trim());
+      setState('sent');
+    } catch (e) {
+      setErr(examErrorText(e, lang));
+      setState('idle');
+    }
+  };
+  return (
+    <div className="exam-card" style={{ marginTop: -6 }}>
+      <div className="hint" style={{ marginBottom: 8 }}>{t.reportPrompt}</div>
+      <textarea
+        className="exam-input"
+        rows={3}
+        maxLength={1000}
+        value={text}
+        placeholder={t.reportPlaceholder}
+        aria-label={t.reportButton}
+        onChange={(e) => setText(e.target.value)}
+        style={{ resize: 'vertical', minHeight: 72, padding: '10px 14px' }}
+      />
+      {err && <div className="rv-line bad" role="alert">{err}</div>}
+      <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+        <button type="button" className="exam-btn small" disabled={!ok || state === 'busy'} onClick={() => void send()}>{t.reportSend}</button>
+        <button type="button" className="exam-btn ghost small" disabled={state === 'busy'} onClick={() => { setOpen(false); setErr(''); }}>{t.reportCancel}</button>
+      </div>
     </div>
   );
 }

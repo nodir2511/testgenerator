@@ -68,6 +68,12 @@ export interface ExamTexts {
   reviewUnavailable: string;
   reviewTitle: (title: string) => string;
   noMistakes: string;
+  reportButton: string;
+  reportPrompt: string;
+  reportPlaceholder: string;
+  reportSend: string;
+  reportCancel: string;
+  reportSent: string;
   points: (points: number, max: number) => string;
   correct: string;
   yours: string;
@@ -139,6 +145,12 @@ const ru: ExamTexts = {
   reviewUnavailable: 'Разбор недоступен',
   reviewTitle: (title) => `Разбор${title ? `: ${title}` : ''}`,
   noMistakes: 'Ошибок нет',
+  reportButton: 'Сообщить об ошибке в вопросе',
+  reportPrompt: 'Что не так с вопросом или ключом? Сообщение получат составители вопросов.',
+  reportPlaceholder: 'Например: верный ответ — B, а не C',
+  reportSend: 'Отправить',
+  reportCancel: 'Отмена',
+  reportSent: 'Спасибо! Сообщение отправлено.',
   points: (p, m) => `Баллы: ${p} из ${m}`,
   correct: 'верный',
   yours: 'ваш',
@@ -210,6 +222,12 @@ const tg: ExamTexts = {
   reviewUnavailable: 'Шарҳ дастрас нест',
   reviewTitle: (title) => `Шарҳ${title ? `: ${title}` : ''}`,
   noMistakes: 'Хатоҳо нест',
+  reportButton: 'Дар бораи хатои савол хабар диҳед',
+  reportPrompt: 'Дар савол ё калид чӣ нодуруст аст? Паёмро тартибдиҳандагони саволҳо мегиранд.',
+  reportPlaceholder: 'Масалан: ҷавоби дуруст B аст, на C',
+  reportSend: 'Фиристодан',
+  reportCancel: 'Бекор кардан',
+  reportSent: 'Ташаккур! Паём фиристода шуд.',
   points: (p, m) => `Холҳо: ${p} аз ${m}`,
   correct: 'дуруст',
   yours: 'ҷавоби шумо',
@@ -233,6 +251,9 @@ const tg: ExamTexts = {
     not_started: 'Билет ҳанӯз оғоз нашудааст.',
     session_not_started: 'Омӯзгор ҳанӯз билетро оғоз накардааст.',
     review_not_ready: 'Шарҳ вақте пайдо мешавад, ки омӯзгор онро фиристад.',
+    bad_report: 'Хаторо нависед (аз 3 то 1000 аломат).',
+    report_no_question: 'Ин саволро қайд кардан мумкин нест.',
+    report_limit: 'Дар бораи ин билет паёмҳо хеле зиёд фиристода шуданд.',
   },
   errorFallback: 'Хато рух дод. Боз кӯшиш кунед.',
 };

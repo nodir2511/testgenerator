@@ -30,6 +30,7 @@ import { nctTypeLabel as nctTypeName } from '../lib/nctTypesLazy';
 import { useNctTypes } from '../hooks/useNctTypes';
 import { NCT_DIFFICULTIES, nctDifficultyName } from '../lib/nctDifficulty';
 import { Badge, Button, Card, EmptyState, Field, IconButton, Skeleton } from './ui';
+import { ReportQuestionButton } from './ReportQuestionButton';
 import { PassageEditor } from './PassageEditor';
 import { fetchPassages, fetchPassagesByIds, passageLabel } from '../lib/passages';
 
@@ -884,6 +885,7 @@ export const QuestionList: React.FC<QuestionListProps> = ({
                       className="w-10 h-10 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
                     />
                   )}
+                  {!canManage(q.subject_id) && <ReportQuestionButton questionId={q.id} source="bank" />}
                   {canManage(q.subject_id) && (
                     <IconButton
                       icon={Edit3}

@@ -11,6 +11,7 @@
 //          SUPABASE_SERVICE_ROLE_KEY задаёт сам Supabase).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { logServerError } from '../_shared/serverErrors.ts';
 import * as T from '../_shared/ticketing.ts';
 import { allowedSubjectIds, generateAndSend, limitsFor, linkedUser as linkedUserOf, userMessage } from '../_shared/generate.ts';
 import { LAW_RE } from '../_shared/answerKey.ts';
@@ -522,6 +523,7 @@ async function handleResend(chat: number, msgId: number, batchId: string, user: 
       [{ text: '🚀 Создать новый набор', web_app: { url: APP_URL } }],
     ], MAIN_KEYBOARD);
   } catch (err: any) {
+    await logServerError(sb, 'telegram-bot', 'resend', err, user?.id);
     await send(chat, `❌ Ошибка отправки: ${escapeHtml(userMessage(err, 'попробуйте ещё раз'))}`, undefined, MAIN_KEYBOARD);
   }
 }
@@ -1026,6 +1028,7 @@ async function onCallback(cb: any) {
         await generate(chat, msgId, st, user, lang);
       } catch (e) {
         console.error('generate failed', e);
+        await logServerError(sb, 'telegram-bot', 'generate', e, user?.id);
         await send(chat, `❌ Ошибка генерации: ${escapeHtml(userMessage(e, 'попробуйте ещё раз'))}`, undefined, MAIN_KEYBOARD);
       } finally {
         st.busyAt = undefined;
@@ -1042,6 +1045,7 @@ async function handle(update: any) {
     else if (update.callback_query) await onCallback(update.callback_query);
   } catch (e) {
     console.error('update failed', e);
+    await logServerError(sb, 'telegram-bot', update.message ? 'message' : 'callback', e);
     const chat = update.message?.chat?.id || update.callback_query?.message?.chat?.id || update.callback_query?.from?.id;
     if (chat) {
       await send(chat, `⚠️ Произошла ошибка: ${escapeHtml(userMessage(e, 'попробуйте ещё раз'))}`);

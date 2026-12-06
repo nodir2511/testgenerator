@@ -72,10 +72,12 @@ export const SCHEMA_FILES = [
   'exam_links.sql',
   'site_tips.sql',
   'stale_batches.sql',
+  'question_reports.sql',
+  'ticket_batch_share.sql',
 ];
 
 /** Файлы с данными, а не со схемой: в тестовую базу не применяются */
-export const SKIPPED_FILES = ['game_pack_chemistry.sql', 'fix_release_dates_and_missing.sql'];
+export const SKIPPED_FILES = ['game_pack_chemistry.sql', 'fix_release_dates_and_missing.sql', 'release_dates_fix.sql'];
 
 const freePort = () =>
   new Promise<number>((resolve, reject) => {

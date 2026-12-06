@@ -1,5 +1,6 @@
 import { saveAs } from 'file-saver';
 import { supabase } from './supabase';
+import { blankArchiveExtras } from './answerBlank';
 import { buildAnswerKeyDocx, keyKindOf, keyTemplateName, selectionInfo, selectionChips, type KeyTicket, type SelectionChip } from './answerKey';
 
 // Скачивание ключей ответов (Word по шаблону предмета) для созданных билетов.
@@ -145,8 +146,8 @@ export async function exportAnswerKey(
 }
 
 /** Ключи для архива «RU + TJ»: кладутся в тот же ZIP; для других языков и предметов без шаблона — пусто */
-export async function keyArchiveExtras(
-  title: string, tickets: KeyTicket[], subjectName: string, selection: KeySelection | undefined, lang: string,
+async function keyFileExtras(
+  title: string, tickets: KeyTicket[], subjectName: string, selection: KeySelection | undefined,
 ): Promise<Array<{ name: string; blob: Blob }>> {
   if (!hasKeyTemplate(subjectName)) return [];
   try {
@@ -156,4 +157,12 @@ export async function keyArchiveExtras(
     console.warn('Ключи не добавлены в архив', e);
     return [];
   }
+}
+
+/** Что положить в ZIP рядом с билетами: ключи (если есть шаблон предмета) и бланк ответов (если состав совпадает с бланком) */
+export async function keyArchiveExtras(
+  title: string, tickets: KeyTicket[], subjectName: string, selection: KeySelection | undefined, _lang: string,
+): Promise<Array<{ name: string; blob: Blob }>> {
+  const [keys, blank] = await Promise.all([keyFileExtras(title, tickets, subjectName, selection), blankArchiveExtras(tickets, subjectName)]);
+  return [...keys, ...blank];
 }

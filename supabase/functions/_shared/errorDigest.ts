@@ -12,8 +12,8 @@ export interface ErrorRow {
   app_version?: string | null;
   user_id?: string | null;
 }
-export interface ErrorGroup { message: string; count: number; lastAt: string; url: string | null; game: boolean }
-export interface ErrorSummary { total: number; site: number; game: number; users: number; groups: ErrorGroup[] }
+export interface ErrorGroup { message: string; count: number; lastAt: string; url: string | null; game: boolean; server: boolean }
+export interface ErrorSummary { total: number; site: number; game: number; server: number; users: number; groups: ErrorGroup[] }
 
 /** Душанбе: UTC+5 круглый год, перехода на летнее время нет */
 const TZ_MS = 5 * 3600_000;
@@ -63,6 +63,9 @@ const MESSAGE_LIMIT = 120;
 /** Ошибка игры «Приём пациента»: пометка в тексте или версия 'game' */
 const isGame = (r: ErrorRow) => r.app_version === 'game' || r.message.trimStart().startsWith('[игра');
 
+/** Ошибка серверной функции (боты, мини-приложение, тест ученика): пишет _shared/serverErrors.ts */
+const isServer = (r: ErrorRow) => r.app_version === 'server' || (r.url ?? '').startsWith('fn:');
+
 /**
  * Приводит текст ошибки к виду, одинаковому для одной и той же ошибки:
  * uuid, хэши, имена файлов сборки и числа заменяются на «…», длина — до ~120 знаков.
@@ -87,22 +90,25 @@ export function summarize(rows: ErrorRow[]): ErrorSummary {
   const groups = new Map<string, ErrorGroup>();
   const users = new Set<string>();
   let game = 0;
+  let server = 0;
   for (const r of rows) {
     const g = isGame(r);
+    const sv = !g && isServer(r);
     if (g) game++;
+    if (sv) server++;
     if (r.user_id) users.add(r.user_id);
     const message = normalizeMessage(r.message ?? '');
-    const key = `${g ? 'g' : 's'}|${message}`;
+    const key = `${g ? 'g' : sv ? 'f' : 's'}|${message}`;
     const cur = groups.get(key);
     if (!cur) {
-      groups.set(key, { message, count: 1, lastAt: r.created_at, url: r.url ?? null, game: g });
+      groups.set(key, { message, count: 1, lastAt: r.created_at, url: r.url ?? null, game: g, server: sv });
     } else {
       cur.count++;
       if (Date.parse(r.created_at) > Date.parse(cur.lastAt)) { cur.lastAt = r.created_at; cur.url = r.url ?? null; }
     }
   }
   const sorted = [...groups.values()].sort((a, b) => b.count - a.count || Date.parse(b.lastAt) - Date.parse(a.lastAt));
-  return { total: rows.length, site: rows.length - game, game, users: users.size, groups: sorted };
+  return { total: rows.length, site: rows.length - game - server, game, server, users: users.size, groups: sorted };
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -147,11 +153,11 @@ export function digestText(
     lines.push('Ошибок не было');
   } else {
     const top = opts?.top ?? 10;
-    lines.push(`Всего: ${summary.total} · сайт: ${summary.site} · игра: ${summary.game}`);
+    lines.push(`Всего: ${summary.total} · сайт: ${summary.site} · сервер: ${summary.server} · игра: ${summary.game}`);
     lines.push(`Затронуто пользователей: ${summary.users}`);
     lines.push('');
     for (const g of summary.groups.slice(0, top)) {
-      lines.push(`×${g.count} · ${g.game ? 'игра · ' : ''}${esc(g.message)}`);
+      lines.push(`×${g.count} · ${g.game ? 'игра · ' : g.server ? 'сервер · ' : ''}${esc(g.message)}`);
     }
     const rest = summary.groups.length - top;
     if (rest > 0) lines.push(`и ещё ${rest} ${plural(rest, 'вид', 'вида', 'видов')}`);

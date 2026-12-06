@@ -8,6 +8,7 @@ import { useAuth } from '../hooks/useAuth';
 import { exportTicketsToDocx, exportSingleTicketDocx, buildTicketsFile } from '../lib/exportLazy';
 import { exportAnswerKey, hasKeyTemplate, keyArchiveExtras, makeSelectionInfoLoader, withSelectionInfo } from '../lib/exportLazy';
 import { SendToTelegramButton } from './SendToTelegramButton';
+import { ShareBatchButton } from './ShareBatchButton';
 import { DownloadButton, useExportLang, isEnglishName, type Lang } from './DownloadButton';
 import { saveAs } from 'file-saver';
 import { isClusterBatch, clusterVariantsFromBatch } from '../lib/clusterStore';
@@ -406,6 +407,9 @@ const BatchCard: React.FC<{
           <span className={`px-2.5 py-0.5 rounded-full font-semibold border text-sm ${accent.pill}`}>{cluster ? 'Экзамен-кластер' : subjName || 'Без предмета'}</span>
           <span>{new Date(batch.created_at).toLocaleString('ru-RU', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
           <span><b>{batch.ticketCount}</b> {plural(batch.ticketCount, 'вариант', 'варианта', 'вариантов')}{!cluster && perTicket > 0 ? ` × ${perTicket} вопр.` : ''}</span>
+          {p.shared_by_name && (
+            <span className="w-full text-slate-600">От коллеги: <b className="text-slate-800">{p.shared_by_name}</b></span>
+          )}
           {showCreator && (
             <span className="w-full text-slate-600" title={batch.creator?.email || ''}>
               Автор: <b className="text-slate-800">{batch.creator ? batch.creator.full_name || batch.creator.email : 'неизвестно'}</b>
@@ -469,6 +473,7 @@ const BatchCard: React.FC<{
               Запустить классу
             </Button>
           )}
+          {!cluster && (isOwner || batch.created_by === user?.id) && <ShareBatchButton batchId={batch.id} title={batch.title} />}
           {!cluster && hasKeyTemplate(subjName) && (
             <Button variant="secondary" className="bg-white" onClick={onKey} disabled={busyId === `${batch.id}-key`}>
               {busyId === `${batch.id}-key` ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}

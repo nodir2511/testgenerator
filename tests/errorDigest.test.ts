@@ -90,7 +90,7 @@ describe('сводка ошибок сайта: группировка', () => {
   });
 
   it('пустой список', () => {
-    expect(summarize([])).toEqual({ total: 0, site: 0, game: 0, users: 0, groups: [] });
+    expect(summarize([])).toEqual({ total: 0, site: 0, game: 0, server: 0, users: 0, groups: [] });
   });
 });
 
@@ -121,8 +121,9 @@ describe('сводка ошибок сайта: текст сообщения', 
     expect(lines).toEqual(['<b>Ошибки сайта за неделю · 16–22.11.2026</b>', 'Ошибок не было']);
   });
 
-  it('счётчики, пометка игры и экранирование HTML', () => {
+  it('счётчики, пометки игры и сервера, экранирование HTML', () => {
     const s = summarize([
+      { created_at: '2026-11-21T08:00:00Z', message: '[tg-exam · finalize] canceling statement due to statement timeout (57014)', url: 'fn:tg-exam', app_version: 'server' },
       { created_at: '2026-11-21T05:00:00Z', message: 'a < b && c > d', user_id: 'u1' },
       { created_at: '2026-11-21T06:00:00Z', message: 'a < b && c > d', user_id: 'u2' },
       { created_at: '2026-11-21T07:00:00Z', message: '[игра priem] <canvas> пропал', app_version: 'game', user_id: 'u2' },
@@ -130,10 +131,11 @@ describe('сводка ошибок сайта: текст сообщения', 
     const lines = digestText('day', range('2026-11-20T19:00:00Z', '2026-11-21T19:00:00Z'), s);
     expect(lines).toEqual([
       '<b>Ошибки сайта за сутки · 21.11.2026</b>',
-      'Всего: 3 · сайт: 2 · игра: 1',
+      'Всего: 4 · сайт: 2 · сервер: 1 · игра: 1',
       'Затронуто пользователей: 2',
       '',
       '×2 · a &lt; b &amp;&amp; c &gt; d',
+      '×1 · сервер · [tg-exam · finalize] canceling statement due to statement timeout (…)',
       '×1 · игра · [игра priem] &lt;canvas&gt; пропал',
     ]);
   });

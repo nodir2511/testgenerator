@@ -1281,3 +1281,82 @@ describe('ежедневные тесты', () => {
     expect(res.badVariant).toMatch(/check constraint/);
   });
 });
+
+describe('сообщения об ошибках в вопросах', () => {
+  it('пишут видящие вопрос, читают и закрывают те, кто правит предмет', async () => {
+    const r = await as(db.admin, s.users.subjTeacher, async (q) => {
+      const report = async (userId: string, qid: string, msg: string) => {
+        await switchUser(q, userId);
+        return (await q('select public.report_question($1, $2, $3) as id', [qid, msg, 'bank']))[0].id as string;
+      };
+      const seen = async (userId: string) => {
+        await switchUser(q, userId);
+        return (await q('select question_id from public.question_reports')).map((x) => x.question_id).sort();
+      };
+      const chem = await report(s.users.subjTeacher, s.questions.chem, 'Неверный ключ ответа');
+      const hidden = await rejected(q, 'select public.report_question($1, $2)', [s.questions.law, 'Ошибка в условии']);
+      const first = await report(s.users.teacher, s.questions.law, 'Первое');
+      const again = await report(s.users.teacher, s.questions.law, 'Второе');
+      const direct = await rejected(q, `insert into public.question_reports (question_id, source, message) values ($1, 'bank', 'Текст')`, [s.questions.chem]);
+      const bySubjAdmin = await seen(s.users.subjAdmin);
+      const byAdmin = await seen(s.users.admin);
+      const byTeacher = await seen(s.users.teacher);
+      await switchUser(q, s.users.subjAdmin);
+      const foreignResolve = await rejected(q, 'select public.resolve_question_report($1, $2)', [first, 'fixed']);
+      await q('select public.resolve_question_report($1, $2)', [chem, 'fixed']);
+      await q('reset role');
+      const rows = await q('select id, message, status, resolved_by from public.question_reports order by created_at');
+      return { chem, hidden, first, again, direct, bySubjAdmin, byAdmin, byTeacher, foreignResolve, rows };
+    });
+    expect(r.hidden).toMatch(/Вопрос не найден/);
+    expect(r.again).toBe(r.first);
+    expect(r.rows.find((x: any) => x.id === r.first).message).toMatch(/Первое[\s\S]*Второе/);
+    expect(r.direct).toMatch(/permission denied/);
+    expect(r.bySubjAdmin).toEqual([s.questions.chem]);
+    expect(r.byAdmin).toEqual([s.questions.chem, s.questions.law].sort());
+    expect(r.byTeacher).toEqual([]);
+    expect(r.foreignResolve).toMatch(/не найдено/);
+    const chem = r.rows.find((x: any) => x.id === r.chem);
+    expect(chem.status).toBe('fixed');
+    expect(chem.resolved_by).toBe(s.users.subjAdmin);
+  });
+});
+
+describe('поделиться набором (копия коллеге)', () => {
+  it('копия у получателя, лимиты его не тратятся, чужим и не тем — нельзя', async () => {
+    const r = await as(db.admin, s.users.teacher, async (q) => {
+      await q('reset role');
+      await q('update public.generation_settings set cooldown_seconds = 0');
+      await q('set local role authenticated');
+      const own = await saveBatch(q, s.subjects.chem, s.questions.chem);
+      const targets = (await q('select id from public.share_targets($1)', [own.batch.id])).map((x) => x.id).sort();
+      const usageBefore = (await db.admin.query('select count(*)::int n from public.generation_usage')).rows[0].n;
+      const sent = (await q('select public.share_ticket_batch($1, $2::uuid[]) as n', [own.batch.id, [s.users.subjTeacher]]))[0].n;
+      const again = (await q('select public.share_ticket_batch($1, $2::uuid[]) as n', [own.batch.id, [s.users.subjTeacher]]))[0].n;
+      const usageAfter = (await db.admin.query('select count(*)::int n from public.generation_usage')).rows[0].n;
+      // получатель видит копию с теми же вопросами
+      await switchUser(q, s.users.subjTeacher);
+      const copies = await q(`select b.id, b.generation_params->>'shared_from' as src, b.created_by,
+        (select count(*)::int from public.ticket_questions tq join public.tickets t on t.id = tq.ticket_id where t.batch_id = b.id) as nq
+        from public.ticket_batches b where b.generation_params->>'shared_from' is not null`);
+      // чужой набор — нельзя
+      const foreign = await rejected(q, 'select public.share_ticket_batch($1, $2::uuid[])', [own.batch.id, [s.users.admin]]);
+      // предмет «Право» преподавателю по химии отправить нельзя
+      await switchUser(q, s.users.teacher);
+      const lawBatch = await saveBatch(q, s.subjects.law, s.questions.law);
+      const lawTargets = (await q('select id from public.share_targets($1)', [lawBatch.batch.id])).map((x) => x.id);
+      const wrongSubject = await rejected(q, 'select public.share_ticket_batch($1, $2::uuid[])', [lawBatch.batch.id, [s.users.subjTeacher]]);
+      return { targets, sent, again, usageBefore, usageAfter, copies, ownId: own.batch.id, foreign, lawTargets, wrongSubject };
+    });
+    expect(r.targets).toContain(s.users.subjTeacher);
+    expect(r.targets).not.toContain(s.users.teacher);
+    expect(r.sent).toBe(1);
+    expect(r.again).toBe(0);
+    expect(r.usageAfter).toBe(r.usageBefore);
+    expect(r.copies).toHaveLength(1);
+    expect(r.copies[0]).toMatchObject({ src: r.ownId, created_by: s.users.subjTeacher, nq: 1 });
+    expect(r.foreign).toMatch(/Набор не найден/);
+    expect(r.lawTargets).not.toContain(s.users.subjTeacher);
+    expect(r.wrongSubject).toMatch(/нельзя/);
+  });
+});

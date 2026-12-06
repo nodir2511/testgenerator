@@ -94,7 +94,7 @@ describe('страница ученика: текст ошибки на язык
     expect(examErrorText(null, 'tg')).toBe(tg.errorFallback);
   });
   it('все коды ошибок действия ученика tg-exam переведены', () => {
-    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'not_started', 'session_not_started', 'review_not_ready']) {
+    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'not_started', 'session_not_started', 'review_not_ready', 'bad_report', 'report_no_question', 'report_limit']) {
       expect(tg.errors[code], code).toBeTruthy();
     }
   });
