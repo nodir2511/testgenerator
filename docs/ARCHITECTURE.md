@@ -540,7 +540,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 **Новый пользователь:** `admin-create-user` → приглашение → `auth.users` → `handle_new_user` создаёт профиль → первый вход → `ChangePasswordScreen`.
 
 **«Что нового»:**
-1. Файл `releases/*.sql` → `add_site_release`.
+1. Файл `releases/*.sql` → `add_site_release` (дату из будущего функция заменяет текущим временем — `least(p_released_at, now())`; старые даты исправил `release_dates_fix.sql`).
 2. `useReleases` читает версии, видимые по рангу.
 3. Непрочитанные показывает `WhatsNewModal`.
 4. Закрытие окна пишет `site_release_reads`.
