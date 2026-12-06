@@ -41,7 +41,8 @@ begin
   end if;
 
   insert into public.site_releases (version, title, released_at)
-  values (p_version, coalesce(p_title, ''), p_released_at)
+  -- дата из будущего не принимается: «Что нового» показывает её пользователям
+  values (p_version, coalesce(p_title, ''), least(coalesce(p_released_at, now()), now()))
   on conflict (version) do nothing
   returning id into rid;
 
