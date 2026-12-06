@@ -8,20 +8,20 @@ import type { Api } from './Results';
 
 /** Строка ответа daily_stats — копия DailyStatRow из supabase/functions/_shared/dailyTests.ts
  * (тот файл импортирует соседей с расширением .ts, и tsc сайта его не собирает) */
-interface DailyStatRow {
+export interface DailyStatRow {
   position: number; variants: number[]; questionId: string | null; snapshot: any;
   answered: number; wrong: number; topWrong: string | null; noKey: boolean;
 }
-type Lang = 'ru' | 'tg';
+export type Lang = 'ru' | 'tg';
 interface Stats { testId?: string; title?: string; count: number; rows: DailyStatRow[] }
 
 const LETTERS = 'ABCDE';
-const plain = (s: unknown) => String(s ?? '').replace(/<br\s*\/?>/gi, ' ').replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/\s+/g, ' ').trim();
+export const plain = (s: unknown) => String(s ?? '').replace(/<br\s*\/?>/gi, ' ').replace(/<\/?[a-zA-Z][^>]*>/g, '').replace(/\s+/g, ' ').trim();
 const byOrder = (a: any, b: any) => (a.order_index || 0) - (b.order_index || 0);
 /** Текст поля на выбранном языке; нет перевода — общий текст */
-const textOf = (o: any, field: 'content' | 'text', lang: Lang) => plain(o?.[`${field}_${lang}`] || o?.[field] || (lang === 'tg' ? o?.[`${field}_ru`] : ''));
+export const textOf = (o: any, field: 'content' | 'text', lang: Lang) => plain(o?.[`${field}_${lang}`] || o?.[field] || (lang === 'tg' ? o?.[`${field}_ru`] : ''));
 
-function Details({ snap, lang }: { snap: any; lang: Lang }) {
+export function Details({ snap, lang }: { snap: any; lang: Lang }) {
   if (!snap || snap.empty) return <p className="ck-sub">На этом месте в тесте нет вопроса.</p>;
   const img = (url: unknown) => (typeof url === 'string' && url ? <img className="ck-stat-img" src={url} alt="" loading="lazy" /> : null);
   return (

@@ -8,6 +8,7 @@ import { DebugPicture, QueueCapture, RefCapture, type Item } from './check/captu
 import { CustomEdit, CustomList, type CustomKey } from './check/CustomKeys';
 import { DailyCatalog, DailyKeyEdit, DailyTest, dailyPathUp, type DailyMeta, type DailyPath } from './check/Daily';
 import { DailyStats } from './check/DailyStats';
+import { BatchStats } from './check/BatchStats';
 import { DigitsAdmin } from './check/DigitsAdmin';
 import { cloudAvailable, loadCloudKeys, mergeKeys, removeCloudKey, saveCloudKey } from './check/keySync';
 import { SheetPhoto } from './check/pictures';
@@ -42,6 +43,7 @@ type View =
   | { name: 'dailyTest'; id: string; meta?: DailyMeta; from?: DailyPath }
   | { name: 'dailyKey'; testId: string; src?: KeySource }
   | { name: 'dailyStats'; sessionId: string; from?: KeySource }
+  | { name: 'batchStats'; batchId: string; from: KeySource }
   | { name: 'customEdit'; id: string; variant?: number }
   | { name: 'scan'; src: KeySource }
   | { name: 'review'; src: KeySource; itemId: number }
@@ -182,6 +184,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
       const d = dailyFrom.current;
       return go(d && d.id === view.testId ? d : { name: 'dailyTest', id: view.testId });
     }
+    if (view.name === 'batchStats') return go({ name: 'scan', src: view.from });
     if (view.name === 'dailyStats') {
       if (view.from) return go({ name: 'scan', src: view.from });
       return go(dailyFrom.current ?? { name: 'daily' });
@@ -318,6 +321,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
         />
       )}
 
+      {view.name === 'batchStats' && <BatchStats key={`${view.batchId}-${done.length}`} api={api} batchId={view.batchId} onError={fail} />}
       {view.name === 'dailyStats' && <DailyStats key={`${view.sessionId}-${done.length}`} api={api} sessionId={view.sessionId} onError={fail} />}
 
       {view.name === 'custom' && (
@@ -363,7 +367,9 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
           <div className={ready.length ? 'ck-withdock' : ''}>
             {src.kind === 'daily' && src.canEdit
               ? <div className="ck-head"><h1>{src.title}</h1><button className="ck-text" onClick={() => go({ name: 'dailyKey', testId: src.dailyTestId ?? src.id, src })}><Pencil size={18} aria-hidden="true" />Изменить ключ</button></div>
-              : <h1>{src.title}</h1>}
+              : src.kind === 'set' && src.batchId
+                ? <div className="ck-head"><h1>{src.title}</h1><button className="ck-text" onClick={() => go({ name: 'batchStats', batchId: src.batchId!, from: src })}><ListChecks size={18} aria-hidden="true" />Разбор набора</button></div>
+                : <h1>{src.title}</h1>}
             <p className="ck-p">{compText(src.comp)}. Ключ есть для вариантов: {Object.keys(src.keys).sort((a, b) => Number(a) - Number(b)).join(', ') || 'нет'}.</p>
             <QueueCapture
               api={api}

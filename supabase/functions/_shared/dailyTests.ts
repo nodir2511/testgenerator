@@ -169,6 +169,58 @@ export function dailyStats(
   return out.sort((a, b) => Number(a.noKey) - Number(b.noKey) || rate(b) - rate(a) || a.position - b.position);
 }
 
+/** Место в билете набора: у каждого ученика свои вопросы, но место (а с ним тема) общее — свод считается по месту */
+/** Местный день съёмки `YYYY-MM-DD`; tzMin — смещение как у `Date.getTimezoneOffset()` (UTC+5 → -300). */
+function localDay(iso: string, tzMin: number): string {
+  return new Date(new Date(iso).getTime() - tzMin * 60000).toISOString().slice(0, 10);
+}
+
+/** Дни съёмки набора с числом работ, свежие первыми (чтобы разделить классы, которым давали один набор). */
+export function checkDays(createdAts: string[], tzMin: number): Array<{ day: string; count: number }> {
+  const m = new Map<string, number>();
+  for (const t of createdAts) { const d = localDay(t, tzMin); m.set(d, (m.get(d) ?? 0) + 1); }
+  return [...m.entries()].map(([day, count]) => ({ day, count })).sort((a, b) => (a.day < b.day ? 1 : -1));
+}
+
+export function inCheckDay(createdAt: string, day: string, tzMin: number): boolean {
+  return localDay(createdAt, tzMin) === day;
+}
+
+export type BatchStatRow = {
+  position: number; topic: string | null; answered: number; wrong: number; noKey: boolean;
+  /** Вопросы этого места, где были ошибки (самые «ошибочные» первыми) */
+  questions: DailyStatRow[];
+};
+
+export function batchStats(
+  checks: Parameters<typeof dailyStats>[0],
+  items: Parameters<typeof dailyStats>[1],
+): BatchStatRow[] {
+  const by = new Map<number, BatchStatRow & { topics: Map<string, number> }>();
+  for (const r of dailyStats(checks, items)) {
+    let b = by.get(r.position);
+    if (!b) {
+      b = { position: r.position, topic: null, answered: 0, wrong: 0, noKey: true, questions: [], topics: new Map() };
+      by.set(r.position, b);
+    }
+    b.answered += r.answered;
+    b.wrong += r.wrong;
+    if (!r.noKey) b.noKey = false;
+    if (r.wrong > 0) b.questions.push(r);
+    const name = r.snapshot?.topic_name;
+    if (typeof name === 'string' && name) b.topics.set(name, (b.topics.get(name) ?? 0) + 1);
+  }
+  const out: BatchStatRow[] = [];
+  for (const { topics, ...b } of by.values()) {
+    let top: string | null = null, best = 0;
+    for (const [n, c] of topics) if (c > best || (c === best && top !== null && n < top)) { top = n; best = c; }
+    b.questions.sort((x, y) => y.wrong - x.wrong || x.position - y.position);
+    out.push({ ...b, topic: top });
+  }
+  const rate = (r: BatchStatRow) => (r.answered ? r.wrong / r.answered : 0);
+  return out.sort((a, b) => Number(a.noKey) - Number(b.noKey) || rate(b) - rate(a) || a.position - b.position);
+}
+
 /** Строка daily_tests для каталога */
 export interface DailyTreeRow { id: string; group_kind: 'intensive' | 'standard'; slot: string | null; section: string; title: string; order_index: number; comp: Composition }
 export interface DailyTreeSection { name: string; tests: Array<{ id: string; title: string; comp: Composition }> }

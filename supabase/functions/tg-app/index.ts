@@ -13,7 +13,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import * as T from '../_shared/ticketing.ts';
 import { allowedSubjectIds, generateAndSend, deliverBatch, limitsFor, linkedUser, resendBatch, sendDocument, userMessage, type Limits } from '../_shared/generate.ts';
 import { MATCHING_ROWS, blankFor, maxPoints, scoreAnswers, type Answers, type Composition, type TicketKey } from '../_shared/omrScore.ts';
-import { canEditDailyKey, dailyGroups, dailyKeys, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
+import { canEditDailyKey, dailyGroups, dailyKeys, batchStats, checkDays, inCheckDay, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
 import { verifyInitData } from '../_shared/tgInitData.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -360,6 +360,30 @@ Deno.serve(async (req) => {
           d.items,
         );
         return json({ testId, title: d.test.title, count: used.length, rows });
+      }
+      // Разбор набора билетов по месту в билете: у учеников разные варианты, поэтому места (и темы) складываются
+      case 'batch_stats': {
+        if (!isUuid(body.batchId)) return json({ count: 0, rows: [] });
+        const { data: batch } = await sb.from('ticket_batches').select('id, title, created_by, generation_params').eq('id', body.batchId).maybeSingle();
+        if (!batch || batch.created_by !== user.id || batch.generation_params?.source === 'cluster') return json({ error: 'Набор не найден' }, 404);
+        const [{ data: checks, error: e1 }, { data: tickets, error: e2 }] = await Promise.all([
+          sb.from('omr_checks').select('ticket_number, details, created_at').eq('user_id', user.id).eq('batch_id', body.batchId).order('created_at', { ascending: false }).limit(2000),
+          sb.from('tickets').select('ticket_number, questions:ticket_questions(order_index, question_id, question_snapshot)').eq('batch_id', body.batchId),
+        ]);
+        if (e1 || e2) return json({ error: 'Не удалось загрузить разбор' }, 500);
+        if (!checks?.length) return json({ title: batch.title, count: 0, rows: [], days: [] });
+        const tz = Number.isFinite(body.tzOffset) ? Math.max(-840, Math.min(840, Math.trunc(body.tzOffset))) : 0;
+        const days = checkDays(checks.map((c: any) => c.created_at), tz);
+        const day = typeof body.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.day) ? body.day : null;
+        const picked = day ? checks.filter((c: any) => inCheckDay(c.created_at, day, tz)) : checks;
+        const items = (tickets ?? []).flatMap((t: any) => (t.questions ?? []).map((q: any) => ({
+          variant: t.ticket_number as number, position: q.order_index as number, question_id: (q.question_id ?? null) as string | null, snapshot: q.question_snapshot,
+        })));
+        const rows = batchStats(
+          picked.filter((c: any) => c.details?.answers && c.details?.ok).map((c: any) => ({ ticket: c.ticket_number, answers: c.details.answers, ok: c.details.ok })),
+          items,
+        );
+        return json({ title: batch.title, count: picked.length, rows, days });
       }
       case 'daily_send': {
         if (!isUuid(body.testId)) return json({ error: 'Тест не найден' }, 404);
