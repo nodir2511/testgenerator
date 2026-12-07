@@ -74,6 +74,7 @@ export const SCHEMA_FILES = [
   'stale_batches.sql',
   'question_reports.sql',
   'ticket_batch_share.sql',
+  'security_round6.sql',
 ];
 
 /** Файлы с данными, а не со схемой: в тестовую базу не применяются */

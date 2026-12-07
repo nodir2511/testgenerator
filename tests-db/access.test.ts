@@ -1360,3 +1360,59 @@ describe('поделиться набором (копия коллеге)', () =
     expect(r.wrongSubject).toMatch(/нельзя/);
   });
 });
+
+describe('проверка безопасности 7.12.2026 (security_round6.sql)', () => {
+  const tqOf = async (q: Q, batchId: string) =>
+    (await q('select tq.id from public.ticket_questions tq join public.tickets t on t.id = tq.ticket_id where t.batch_id = $1', [batchId]))[0].id;
+
+  it('update_batch_questions: удалённый вопрос в набор не подставить даже админу по предметам', async () => {
+    const err = await as(db.admin, s.users.subjAdmin, async (q) => {
+      const r = await saveBatch(q, s.subjects.chem, s.questions.chem);
+      const tq = await tqOf(q, r.batch.id);
+      return rejected(q, 'select public.update_batch_questions($1, $2::jsonb)', [
+        r.batch.id, JSON.stringify([{ ticket_question_id: tq, question_id: s.questions.chemDeleted, question_snapshot: snapshot(s.questions.chemDeleted) }]),
+      ]);
+    });
+    expect(err).toMatch(/Вопрос недоступен/);
+  });
+
+  it('update_batch_questions: служебные поля «Поделиться» и источник через p_params не подделать', async () => {
+    const params = await as(db.admin, s.users.teacher, async (q) => {
+      const r = await saveBatch(q, s.subjects.chem, s.questions.chem, { source: 'site', ticket_count: 1 });
+      await q('select public.update_batch_questions($1, $2::jsonb, $3::jsonb)', [
+        r.batch.id, '[]', JSON.stringify({ source: 'telegram', ticket_count: 2, shared_from: s.questions.law, shared_by_name: 'Директор' }),
+      ]);
+      return (await q('select generation_params from public.ticket_batches where id = $1', [r.batch.id]))[0].generation_params;
+    });
+    expect(params.ticket_count).toBe(2);
+    expect(params.source).toBe('site');
+    expect(params).not.toHaveProperty('shared_from');
+    expect(params).not.toHaveProperty('shared_by_name');
+  });
+
+  it('журнал ошибок: у анонимов свой потолок, вошедшие пишут дальше', async () => {
+    const r = await as(db.admin, null, async (q) => {
+      await q('reset role');
+      await q(`insert into public.client_errors (user_id, message, created_at)
+               select null, 'спам', now() - interval '1 hour' from generate_series(1, 2000)`);
+      await q('set local role anon');
+      await q("select public.report_client_error('аноним после потолка')");
+      await switchUser(q, s.users.teacher);
+      await q("select public.report_client_error('ошибка преподавателя')");
+      await q('reset role');
+      return (await q("select message from public.client_errors where message <> 'спам'")).map((x) => x.message);
+    });
+    expect(r).toEqual(['ошибка преподавателя']);
+  });
+
+  it('функции ведущего «Своей игры» анониму недоступны', async () => {
+    const fns = ['game_create()', 'game_buzz_drop(text, int)', 'game_buzz_clear(text)', 'game_rename(text, int, text)',
+      'game_remove_team(text, int)', 'game_bids_get(text)', 'game_team_pins(text)'];
+    const rows = (await db.admin.query(
+      `select f, has_function_privilege('anon', ('public.' || f)::regprocedure, 'execute') as anon,
+              has_function_privilege('authenticated', ('public.' || f)::regprocedure, 'execute') as auth
+         from unnest($1::text[]) f`, [fns])).rows;
+    expect(rows.filter((x: any) => x.anon).map((x: any) => x.f)).toEqual([]);
+    expect(rows.every((x: any) => x.auth)).toBe(true);
+  });
+});
