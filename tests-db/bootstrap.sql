@@ -67,6 +67,19 @@ grant all on all tables in schema storage to anon, authenticated, service_role;
 
 create publication supabase_realtime;
 
+-- Realtime Broadcast из базы: realtime.send кладёт сообщение в realtime.messages (как в Supabase), сервис его рассылает
+create schema realtime;
+create table realtime.messages (
+  id bigserial primary key,
+  topic text not null,
+  event text,
+  payload jsonb,
+  private boolean,
+  inserted_at timestamptz not null default now()
+);
+create function realtime.send(payload jsonb, event text, topic text, private boolean default true) returns void
+language sql as $$ insert into realtime.messages (topic, event, payload, private) values (topic, event, payload, private) $$;
+
 -- pg_cron и pg_net: только запись задания, ничего не выполняется
 create table cron.job (jobid bigserial primary key, jobname text unique, schedule text, command text);
 create function cron.schedule(p_name text, p_schedule text, p_command text) returns bigint language plpgsql as $$

@@ -1416,3 +1416,73 @@ describe('проверка безопасности 7.12.2026 (security_round6.s
     expect(rows.every((x: any) => x.auth)).toBe(true);
   });
 });
+
+describe('«Своя игра»: список игр закрыт (game_v7.sql)', () => {
+  const newGame = (q: Q) => q('select public.game_create() as c').then((r) => r[0].c as string);
+  const asAnon = async (q: Q) => {
+    await q('reset role');
+    await q("select set_config('request.jwt.claims', '', true)");
+    await q('set local role anon');
+  };
+
+  it('аноним не видит game_sessions: ни кодов, ни ведущего', async () => {
+    const r = await as(db.admin, s.users.owner, async (q) => {
+      const code = await newGame(q);
+      await asAnon(q);
+      return { code, err: await rejected(q, 'select code, host_id from public.game_sessions') };
+    });
+    expect(r.code).toMatch(/^[A-Z0-9]{5}$/);
+    expect(r.err).toMatch(/permission denied/);
+  });
+
+  it('вошедший не ведущий не видит чужие игры, ведущий видит свои', async () => {
+    const r = await as(db.admin, s.users.owner, async (q) => {
+      const code = await newGame(q);
+      const own = (await q('select code from public.game_sessions where host_id = $1', [s.users.owner])).map((x) => x.code);
+      await switchUser(q, s.users.teacher);
+      const other = await q('select code from public.game_sessions');
+      return { code, own, other };
+    });
+    expect(r.own).toEqual([r.code]);
+    expect(r.other).toEqual([]);
+  });
+
+  it('game_get по коду отдаёт игру без host_id; неизвестный код — null', async () => {
+    const r = await as(db.admin, s.users.owner, async (q) => {
+      const code = await newGame(q);
+      await q(`update public.game_sessions set board = '{"round":"r1"}'::jsonb where code = $1`, [code]);
+      await asAnon(q);
+      const row = (await q('select public.game_get($1) as g', [` ${code.toLowerCase()} `]))[0].g;
+      const miss = (await q("select public.game_get('ZZZZZ') as g"))[0].g;
+      return { code, row, miss };
+    });
+    expect(r.row.code).toBe(r.code);
+    expect(r.row.board).toEqual({ round: 'r1' });
+    expect(r.row).not.toHaveProperty('host_id');
+    expect(r.row).not.toHaveProperty('rt');
+    expect(r.row.topic).toMatch(/^game:[0-9a-f]{32}$/);
+    expect(r.miss).toBeNull();
+  });
+
+  it('изменения игры уходят в открытый Broadcast-канал игры без host_id', async () => {
+    const r = await as(db.admin, s.users.owner, async (q) => {
+      const code = await newGame(q);
+      const topic = (await q('select public.game_get($1) as g', [code]))[0].g.topic;
+      await q(`update public.game_sessions set board = '{"round":"r2"}'::jsonb where code = $1`, [code]);
+      await asAnon(q);
+      const join = (await q("select public.game_join($1, 'Альфа') as j", [code]))[0].j;
+      await q('reset role');
+      const msgs = await q('select event, payload, private from realtime.messages where topic = $1 order by id', [topic]);
+      await q('delete from public.game_sessions where code = $1', [code]);
+      const last = (await q('select event, payload from realtime.messages where topic = $1 order by id desc limit 1', [topic]))[0];
+      return { join, msgs, last };
+    });
+    expect(r.msgs.length).toBe(2);
+    expect(r.msgs.every((m: any) => m.event === 'row' && m.private === false)).toBe(true);
+    expect(r.msgs[0].payload.board).toEqual({ round: 'r2' });
+    expect(r.msgs[1].payload.teams).toEqual([{ n: r.join.n, name: 'Альфа' }]);
+    expect(r.msgs.some((m: any) => 'host_id' in m.payload || 'rt' in m.payload)).toBe(false);
+    expect(r.last.event).toBe('delete');
+    expect(r.last.payload).toEqual({ code: r.msgs[0].payload.code });
+  });
+});
