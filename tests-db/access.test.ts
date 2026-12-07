@@ -1496,6 +1496,9 @@ describe('занятия «Приём пациента»: баллы ордин�
       `select r, has_table_privilege(r, 'public.clinic_case_limits', 'select') s, has_table_privilege(r, 'public.clinic_case_limits', 'update') u
          from unnest(array['anon', 'authenticated']) r`)).rows;
     expect(rows.every((x: any) => !x.s && !x.u)).toBe(true);
+  });
+});
+
 describe('«Своя игра»: список игр закрыт (game_v7.sql)', () => {
   const newGame = (q: Q) => q('select public.game_create() as c').then((r) => r[0].c as string);
   const asAnon = async (q: Q) => {
