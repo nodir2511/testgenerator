@@ -1,0 +1,954 @@
+[
+ {
+  "id": "0:best:11:norm",
+  "key": "hp",
+  "name": "Фарход, 15 лет",
+  "pts": 200,
+  "ph": 5
+ },
+ {
+  "id": "0:best:12:hard",
+  "key": "hp",
+  "name": "Тимур, 13 лет",
+  "pts": 400,
+  "ph": 5
+ },
+ {
+  "id": "0:worst:13:norm",
+  "key": "hp",
+  "name": "Фарход, 15 лет",
+  "pts": -25,
+  "ph": 5
+ },
+ {
+  "id": "0:worst:14:hard",
+  "key": "hp",
+  "name": "Фарход, 15 лет",
+  "pts": -50,
+  "ph": 5
+ },
+ {
+  "id": "0:rand:100:norm",
+  "key": "hp",
+  "name": "Тимур, 13 лет",
+  "pts": 80,
+  "ph": 5
+ },
+ {
+  "id": "0:rand:101:norm",
+  "key": "hp",
+  "name": "Тимур, 13 лет",
+  "pts": 50,
+  "ph": 5
+ },
+ {
+  "id": "0:rand:102:norm",
+  "key": "hp",
+  "name": "Мадина, 14 лет",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "0:rand:103:hard",
+  "key": "hp",
+  "name": "Тимур, 13 лет",
+  "pts": 60,
+  "ph": 5
+ },
+ {
+  "id": "1:best:12:norm",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": 190,
+  "ph": 5
+ },
+ {
+  "id": "1:best:13:hard",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": 380,
+  "ph": 5
+ },
+ {
+  "id": "1:worst:14:norm",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": -25,
+  "ph": 5
+ },
+ {
+  "id": "1:worst:15:hard",
+  "key": "nsaid",
+  "name": "Рустам, 16 лет",
+  "pts": -50,
+  "ph": 5
+ },
+ {
+  "id": "1:rand:110:norm",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "1:rand:111:norm",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": 35,
+  "ph": 5
+ },
+ {
+  "id": "1:rand:112:norm",
+  "key": "nsaid",
+  "name": "Алина, 15 лет",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "1:rand:113:hard",
+  "key": "nsaid",
+  "name": "Рустам, 16 лет",
+  "pts": 120,
+  "ph": 5
+ },
+ {
+  "id": "2:best:13:norm",
+  "key": "bleed",
+  "name": "Артём, 14 лет",
+  "pts": 200,
+  "ph": 5
+ },
+ {
+  "id": "2:best:14:hard",
+  "key": "bleed",
+  "name": "Сино, 15 лет",
+  "pts": 400,
+  "ph": 5
+ },
+ {
+  "id": "2:worst:15:norm",
+  "key": "bleed",
+  "name": "Артём, 14 лет",
+  "pts": -45,
+  "ph": 5
+ },
+ {
+  "id": "2:worst:16:hard",
+  "key": "bleed",
+  "name": "Далер, 16 лет",
+  "pts": -90,
+  "ph": 5
+ },
+ {
+  "id": "2:rand:120:norm",
+  "key": "bleed",
+  "name": "Сино, 15 лет",
+  "pts": 15,
+  "ph": 5
+ },
+ {
+  "id": "2:rand:121:norm",
+  "key": "bleed",
+  "name": "Далер, 16 лет",
+  "pts": 50,
+  "ph": 5
+ },
+ {
+  "id": "2:rand:122:norm",
+  "key": "bleed",
+  "name": "Сино, 15 лет",
+  "pts": 10,
+  "ph": 5
+ },
+ {
+  "id": "2:rand:123:hard",
+  "key": "bleed",
+  "name": "Артём, 14 лет",
+  "pts": 70,
+  "ph": 5
+ },
+ {
+  "id": "3:best:14:norm",
+  "key": "perf",
+  "name": "Зарина, 15 лет",
+  "pts": 200,
+  "ph": 5
+ },
+ {
+  "id": "3:best:15:hard",
+  "key": "perf",
+  "name": "Зарина, 15 лет",
+  "pts": 400,
+  "ph": 5
+ },
+ {
+  "id": "3:worst:16:norm",
+  "key": "perf",
+  "name": "Зарина, 15 лет",
+  "pts": -55,
+  "ph": 5
+ },
+ {
+  "id": "3:worst:17:hard",
+  "key": "perf",
+  "name": "Зарина, 15 лет",
+  "pts": -110,
+  "ph": 5
+ },
+ {
+  "id": "3:rand:130:norm",
+  "key": "perf",
+  "name": "Даша, 16 лет",
+  "pts": 35,
+  "ph": 5
+ },
+ {
+  "id": "3:rand:131:norm",
+  "key": "perf",
+  "name": "Комрон, 15 лет",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "3:rand:132:norm",
+  "key": "perf",
+  "name": "Зарина, 15 лет",
+  "pts": 95,
+  "ph": 5
+ },
+ {
+  "id": "3:rand:133:hard",
+  "key": "perf",
+  "name": "Комрон, 15 лет",
+  "pts": 60,
+  "ph": 5
+ },
+ {
+  "id": "4:best:15:norm",
+  "key": "twin",
+  "name": "Сухроб, 16 лет",
+  "pts": 180,
+  "ph": 5
+ },
+ {
+  "id": "4:best:16:hard",
+  "key": "twin",
+  "name": "Лола, 14 лет",
+  "pts": 360,
+  "ph": 5
+ },
+ {
+  "id": "4:worst:17:norm",
+  "key": "twin",
+  "name": "Бахром, 13 лет",
+  "pts": -35,
+  "ph": 5
+ },
+ {
+  "id": "4:worst:18:hard",
+  "key": "twin",
+  "name": "Сухроб, 16 лет",
+  "pts": -70,
+  "ph": 5
+ },
+ {
+  "id": "4:rand:140:norm",
+  "key": "twin",
+  "name": "Сухроб, 16 лет",
+  "pts": 30,
+  "ph": 5
+ },
+ {
+  "id": "4:rand:141:norm",
+  "key": "twin",
+  "name": "Бахром, 13 лет",
+  "pts": 15,
+  "ph": 5
+ },
+ {
+  "id": "4:rand:142:norm",
+  "key": "twin",
+  "name": "Лола, 14 лет",
+  "pts": 70,
+  "ph": 5
+ },
+ {
+  "id": "4:rand:143:hard",
+  "key": "twin",
+  "name": "Бахром, 13 лет",
+  "pts": 50,
+  "ph": 5
+ },
+ {
+  "id": "5:best:16:norm",
+  "key": "graves",
+  "name": "Мархабо, 28 лет",
+  "pts": 270,
+  "ph": 5
+ },
+ {
+  "id": "5:best:17:hard",
+  "key": "graves",
+  "name": "Нилуфар, 31 год",
+  "pts": 540,
+  "ph": 5
+ },
+ {
+  "id": "5:worst:18:norm",
+  "key": "graves",
+  "name": "Нилуфар, 31 год",
+  "pts": -10,
+  "ph": 5
+ },
+ {
+  "id": "5:worst:19:hard",
+  "key": "graves",
+  "name": "Фируза, 24 года",
+  "pts": -20,
+  "ph": 5
+ },
+ {
+  "id": "5:rand:150:norm",
+  "key": "graves",
+  "name": "Мархабо, 28 лет",
+  "pts": 100,
+  "ph": 5
+ },
+ {
+  "id": "5:rand:151:norm",
+  "key": "graves",
+  "name": "Нилуфар, 31 год",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "5:rand:152:norm",
+  "key": "graves",
+  "name": "Мархабо, 28 лет",
+  "pts": 45,
+  "ph": 5
+ },
+ {
+  "id": "5:rand:153:hard",
+  "key": "graves",
+  "name": "Фируза, 24 года",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "6:best:17:norm",
+  "key": "subac",
+  "name": "Парвина, 35 лет",
+  "pts": 230,
+  "ph": 5
+ },
+ {
+  "id": "6:best:18:hard",
+  "key": "subac",
+  "name": "Навруза, 41 год",
+  "pts": 460,
+  "ph": 5
+ },
+ {
+  "id": "6:worst:19:norm",
+  "key": "subac",
+  "name": "Навруза, 41 год",
+  "pts": -15,
+  "ph": 5
+ },
+ {
+  "id": "6:worst:20:hard",
+  "key": "subac",
+  "name": "Навруза, 41 год",
+  "pts": -30,
+  "ph": 5
+ },
+ {
+  "id": "6:rand:160:norm",
+  "key": "subac",
+  "name": "Гулрухсор, 29 лет",
+  "pts": 70,
+  "ph": 5
+ },
+ {
+  "id": "6:rand:161:norm",
+  "key": "subac",
+  "name": "Гулрухсор, 29 лет",
+  "pts": 100,
+  "ph": 5
+ },
+ {
+  "id": "6:rand:162:norm",
+  "key": "subac",
+  "name": "Гулрухсор, 29 лет",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "6:rand:163:hard",
+  "key": "subac",
+  "name": "Парвина, 35 лет",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "7:best:18:norm",
+  "key": "ait",
+  "name": "Зафар, 68 лет",
+  "pts": 240,
+  "ph": 5
+ },
+ {
+  "id": "7:best:19:hard",
+  "key": "ait",
+  "name": "Зафар, 68 лет",
+  "pts": 480,
+  "ph": 5
+ },
+ {
+  "id": "7:worst:20:norm",
+  "key": "ait",
+  "name": "Хуршед, 70 лет",
+  "pts": -15,
+  "ph": 5
+ },
+ {
+  "id": "7:worst:21:hard",
+  "key": "ait",
+  "name": "Хуршед, 70 лет",
+  "pts": -30,
+  "ph": 5
+ },
+ {
+  "id": "7:rand:170:norm",
+  "key": "ait",
+  "name": "Хуршед, 70 лет",
+  "pts": 130,
+  "ph": 5
+ },
+ {
+  "id": "7:rand:171:norm",
+  "key": "ait",
+  "name": "Сафар, 64 года",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "7:rand:172:norm",
+  "key": "ait",
+  "name": "Сафар, 64 года",
+  "pts": 75,
+  "ph": 5
+ },
+ {
+  "id": "7:rand:173:hard",
+  "key": "ait",
+  "name": "Хуршед, 70 лет",
+  "pts": 250,
+  "ph": 5
+ },
+ {
+  "id": "8:best:19:norm",
+  "key": "afib",
+  "name": "Абдусалом, 59 лет",
+  "pts": 260,
+  "ph": 5
+ },
+ {
+  "id": "8:best:20:hard",
+  "key": "afib",
+  "name": "Шарифджон, 67 лет",
+  "pts": 520,
+  "ph": 5
+ },
+ {
+  "id": "8:worst:21:norm",
+  "key": "afib",
+  "name": "Шарифджон, 67 лет",
+  "pts": -5,
+  "ph": 5
+ },
+ {
+  "id": "8:worst:22:hard",
+  "key": "afib",
+  "name": "Холмурод, 62 года",
+  "pts": -10,
+  "ph": 5
+ },
+ {
+  "id": "8:rand:180:norm",
+  "key": "afib",
+  "name": "Абдусалом, 59 лет",
+  "pts": 110,
+  "ph": 5
+ },
+ {
+  "id": "8:rand:181:norm",
+  "key": "afib",
+  "name": "Абдусалом, 59 лет",
+  "pts": 110,
+  "ph": 5
+ },
+ {
+  "id": "8:rand:182:norm",
+  "key": "afib",
+  "name": "Абдусалом, 59 лет",
+  "pts": 50,
+  "ph": 5
+ },
+ {
+  "id": "8:rand:183:hard",
+  "key": "afib",
+  "name": "Шарифджон, 67 лет",
+  "pts": 240,
+  "ph": 5
+ },
+ {
+  "id": "9:best:20:norm",
+  "key": "relapse",
+  "name": "Зебо, 34 года",
+  "pts": 240,
+  "ph": 5
+ },
+ {
+  "id": "9:best:21:hard",
+  "key": "relapse",
+  "name": "Мунира, 30 лет",
+  "pts": 480,
+  "ph": 5
+ },
+ {
+  "id": "9:worst:22:norm",
+  "key": "relapse",
+  "name": "Зебо, 34 года",
+  "pts": -10,
+  "ph": 5
+ },
+ {
+  "id": "9:worst:23:hard",
+  "key": "relapse",
+  "name": "Гулноза, 38 лет",
+  "pts": -20,
+  "ph": 5
+ },
+ {
+  "id": "9:rand:190:norm",
+  "key": "relapse",
+  "name": "Гулноза, 38 лет",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "9:rand:191:norm",
+  "key": "relapse",
+  "name": "Зебо, 34 года",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "9:rand:192:norm",
+  "key": "relapse",
+  "name": "Мунира, 30 лет",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "9:rand:193:hard",
+  "key": "relapse",
+  "name": "Гулноза, 38 лет",
+  "pts": 120,
+  "ph": 5
+ },
+ {
+  "id": "10:best:21:norm",
+  "key": "storm",
+  "name": "Ширин, 52 года",
+  "pts": 290,
+  "ph": 5
+ },
+ {
+  "id": "10:best:22:hard",
+  "key": "storm",
+  "name": "Махбуба, 38 лет",
+  "pts": 580,
+  "ph": 5
+ },
+ {
+  "id": "10:worst:23:norm",
+  "key": "storm",
+  "name": "Дилором, 45 лет",
+  "pts": -20,
+  "ph": 5
+ },
+ {
+  "id": "10:worst:24:hard",
+  "key": "storm",
+  "name": "Махбуба, 38 лет",
+  "pts": -40,
+  "ph": 5
+ },
+ {
+  "id": "10:rand:200:norm",
+  "key": "storm",
+  "name": "Махбуба, 38 лет",
+  "pts": 140,
+  "ph": 5
+ },
+ {
+  "id": "10:rand:201:norm",
+  "key": "storm",
+  "name": "Ширин, 52 года",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "10:rand:202:norm",
+  "key": "storm",
+  "name": "Дилором, 45 лет",
+  "pts": 75,
+  "ph": 5
+ },
+ {
+  "id": "10:rand:203:hard",
+  "key": "storm",
+  "name": "Дилором, 45 лет",
+  "pts": 180,
+  "ph": 5
+ },
+ {
+  "id": "11:best:22:norm",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 330,
+  "ph": 5
+ },
+ {
+  "id": "11:best:23:hard",
+  "key": "hypo1",
+  "name": "Гулнора, 66 лет",
+  "pts": 660,
+  "ph": 5
+ },
+ {
+  "id": "11:worst:24:norm",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 20,
+  "ph": 5
+ },
+ {
+  "id": "11:worst:25:hard",
+  "key": "hypo1",
+  "name": "Гулнора, 66 лет",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "11:rand:210:norm",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 95,
+  "ph": 5
+ },
+ {
+  "id": "11:rand:211:norm",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 95,
+  "ph": 5
+ },
+ {
+  "id": "11:rand:212:norm",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 115,
+  "ph": 5
+ },
+ {
+  "id": "11:rand:213:hard",
+  "key": "hypo1",
+  "name": "Мунира, 71 год",
+  "pts": 310,
+  "ph": 5
+ },
+ {
+  "id": "12:best:23:norm",
+  "key": "hypo2",
+  "name": "Мукаддас, 68 лет",
+  "pts": 350,
+  "ph": 5
+ },
+ {
+  "id": "12:best:24:hard",
+  "key": "hypo2",
+  "name": "Раъно, 74 года",
+  "pts": 700,
+  "ph": 5
+ },
+ {
+  "id": "12:worst:25:norm",
+  "key": "hypo2",
+  "name": "Халима, 79 лет",
+  "pts": 20,
+  "ph": 5
+ },
+ {
+  "id": "12:worst:26:hard",
+  "key": "hypo2",
+  "name": "Халима, 79 лет",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "12:rand:220:norm",
+  "key": "hypo2",
+  "name": "Раъно, 74 года",
+  "pts": 45,
+  "ph": 5
+ },
+ {
+  "id": "12:rand:221:norm",
+  "key": "hypo2",
+  "name": "Мукаддас, 68 лет",
+  "pts": 145,
+  "ph": 5
+ },
+ {
+  "id": "12:rand:222:norm",
+  "key": "hypo2",
+  "name": "Халима, 79 лет",
+  "pts": 65,
+  "ph": 5
+ },
+ {
+  "id": "12:rand:223:hard",
+  "key": "hypo2",
+  "name": "Халима, 79 лет",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "13:best:24:norm",
+  "key": "hypo3",
+  "name": "Дилдора, 43 года",
+  "pts": 340,
+  "ph": 5
+ },
+ {
+  "id": "13:best:25:hard",
+  "key": "hypo3",
+  "name": "Саодат, 51 год",
+  "pts": 680,
+  "ph": 5
+ },
+ {
+  "id": "13:worst:26:norm",
+  "key": "hypo3",
+  "name": "Нигина, 38 лет",
+  "pts": 25,
+  "ph": 5
+ },
+ {
+  "id": "13:worst:27:hard",
+  "key": "hypo3",
+  "name": "Нигина, 38 лет",
+  "pts": 50,
+  "ph": 5
+ },
+ {
+  "id": "13:rand:230:norm",
+  "key": "hypo3",
+  "name": "Саодат, 51 год",
+  "pts": 95,
+  "ph": 5
+ },
+ {
+  "id": "13:rand:231:norm",
+  "key": "hypo3",
+  "name": "Дилдора, 43 года",
+  "pts": 70,
+  "ph": 5
+ },
+ {
+  "id": "13:rand:232:norm",
+  "key": "hypo3",
+  "name": "Саодат, 51 год",
+  "pts": 55,
+  "ph": 5
+ },
+ {
+  "id": "13:rand:233:hard",
+  "key": "hypo3",
+  "name": "Нигина, 38 лет",
+  "pts": 70,
+  "ph": 5
+ },
+ {
+  "id": "14:best:25:norm",
+  "key": "kalm",
+  "name": "Фаррух, 26 лет",
+  "pts": 230,
+  "ph": 5
+ },
+ {
+  "id": "14:best:26:hard",
+  "key": "kalm",
+  "name": "Далер, 21 год",
+  "pts": 460,
+  "ph": 5
+ },
+ {
+  "id": "14:worst:27:norm",
+  "key": "kalm",
+  "name": "Фаррух, 26 лет",
+  "pts": -10,
+  "ph": 5
+ },
+ {
+  "id": "14:worst:28:hard",
+  "key": "kalm",
+  "name": "Далер, 21 год",
+  "pts": -20,
+  "ph": 5
+ },
+ {
+  "id": "14:rand:240:norm",
+  "key": "kalm",
+  "name": "Далер, 21 год",
+  "pts": 60,
+  "ph": 5
+ },
+ {
+  "id": "14:rand:241:norm",
+  "key": "kalm",
+  "name": "Далер, 21 год",
+  "pts": 100,
+  "ph": 5
+ },
+ {
+  "id": "14:rand:242:norm",
+  "key": "kalm",
+  "name": "Далер, 21 год",
+  "pts": 95,
+  "ph": 5
+ },
+ {
+  "id": "14:rand:243:hard",
+  "key": "kalm",
+  "name": "Фаррух, 26 лет",
+  "pts": 100,
+  "ph": 5
+ },
+ {
+  "id": "15:best:26:norm",
+  "key": "kalm2",
+  "name": "Сухроб, 30 лет",
+  "pts": 240,
+  "ph": 5
+ },
+ {
+  "id": "15:best:27:hard",
+  "key": "kalm2",
+  "name": "Анвар, 34 года",
+  "pts": 480,
+  "ph": 5
+ },
+ {
+  "id": "15:worst:28:norm",
+  "key": "kalm2",
+  "name": "Анвар, 34 года",
+  "pts": -10,
+  "ph": 5
+ },
+ {
+  "id": "15:worst:29:hard",
+  "key": "kalm2",
+  "name": "Сухроб, 30 лет",
+  "pts": -20,
+  "ph": 5
+ },
+ {
+  "id": "15:rand:250:norm",
+  "key": "kalm2",
+  "name": "Анвар, 34 года",
+  "pts": 75,
+  "ph": 5
+ },
+ {
+  "id": "15:rand:251:norm",
+  "key": "kalm2",
+  "name": "Сухроб, 30 лет",
+  "pts": 90,
+  "ph": 5
+ },
+ {
+  "id": "15:rand:252:norm",
+  "key": "kalm2",
+  "name": "Сухроб, 30 лет",
+  "pts": 45,
+  "ph": 5
+ },
+ {
+  "id": "15:rand:253:hard",
+  "key": "kalm2",
+  "name": "Сухроб, 30 лет",
+  "pts": 180,
+  "ph": 5
+ },
+ {
+  "id": "16:best:27:norm",
+  "key": "klin",
+  "name": "Джамшед, 35 лет",
+  "pts": 220,
+  "ph": 5
+ },
+ {
+  "id": "16:best:28:hard",
+  "key": "klin",
+  "name": "Джамшед, 35 лет",
+  "pts": 440,
+  "ph": 5
+ },
+ {
+  "id": "16:worst:29:norm",
+  "key": "klin",
+  "name": "Бехруз, 32 года",
+  "pts": -15,
+  "ph": 5
+ },
+ {
+  "id": "16:worst:30:hard",
+  "key": "klin",
+  "name": "Бехруз, 32 года",
+  "pts": -30,
+  "ph": 5
+ },
+ {
+  "id": "16:rand:260:norm",
+  "key": "klin",
+  "name": "Джамшед, 35 лет",
+  "pts": 40,
+  "ph": 5
+ },
+ {
+  "id": "16:rand:261:norm",
+  "key": "klin",
+  "name": "Джамшед, 35 лет",
+  "pts": 75,
+  "ph": 5
+ },
+ {
+  "id": "16:rand:262:norm",
+  "key": "klin",
+  "name": "Бехруз, 32 года",
+  "pts": 45,
+  "ph": 5
+ },
+ {
+  "id": "16:rand:263:hard",
+  "key": "klin",
+  "name": "Бехруз, 32 года",
+  "pts": 90,
+  "ph": 5
+ }
+]
