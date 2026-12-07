@@ -1,4 +1,4 @@
--- Создано scripts/gen-clinic-limits.mjs из games-src/priem-patsienta/app.js — не правьте вручную.
+-- Создано scripts/gen-clinic-limits.mjs из games-src/priem-patsienta/engine.js — не правьте вручную.
 -- Пределы баллов за случай «Приёма пациента» в обычном режиме (в хардкоре вдвое больше), см. clinic_class_v4.sql.
 -- Изменили случаи в игре — выполните npm run clinic:limits и примените этот файл. Повторный запуск безопасен.
 

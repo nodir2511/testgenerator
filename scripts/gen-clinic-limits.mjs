@@ -1,23 +1,17 @@
 // Пределы баллов за случай игры «Приём пациента» для занятий (clinic_report не принимает невозможные баллы).
-// Читает случаи из games-src/priem-patsienta/app.js и пишет supabase/sql/clinic_case_limits.sql.
-// Запуск: npm run clinic:limits (после любого изменения случаев в app.js), затем примените файл к базе.
+// Читает случаи из движка игры games-src/priem-patsienta/engine.js и пишет supabase/sql/clinic_case_limits.sql.
+// Запуск: npm run clinic:limits (после любого изменения случаев в engine.js), затем примените файл к базе.
 // npm run clinic:limits -- --check — только сверка: код выхода 1, если файл устарел.
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const GAME = path.join(root, 'games-src/priem-patsienta/app.js');
+const ENGINE = path.join(root, 'games-src/priem-patsienta/engine.js');
 const OUT = path.join(root, 'supabase/sql/clinic_case_limits.sql');
 
-/** Данные случаев игры: участок от `const PTS` до `const lastVar` — только константы, без DOM */
-function loadGame() {
-  const src = fs.readFileSync(GAME, 'utf8');
-  const a = src.indexOf('const PTS = '), b = src.indexOf('const lastVar = ');
-  if (a < 0 || b < a) throw new Error('В app.js не найдены метки «const PTS = » и «const lastVar = »');
-  return vm.runInNewContext(src.slice(a, b) + '\n;({ BASE, PTS, EVP })', {});
-}
+/** Случаи и баллы из движка игры (модуль без DOM) */
+const { BASE, PTS, EVP } = await import(pathToFileURL(ENGINE).href);
 
 /**
  * Баллы за случай в обычном режиме (в хардкоре игра удваивает итог: finishCase).
@@ -26,7 +20,6 @@ function loadGame() {
  * У вариантов пациента может быть свой повторный визит, поэтому берётся крайнее значение по вариантам.
  */
 export function clinicLimits() {
-  const { BASE, PTS, EVP } = loadGame();
   const evBest = Math.max(...Object.values(EVP)), evWorst = Math.min(...Object.values(EVP));
   return BASE.map((B) => {
     const good = B.ask.filter((q) => q[2]).length + Object.values(B.exam).filter((z) => z[1]).length
@@ -45,7 +38,7 @@ export function clinicLimits() {
 
 export function limitsSql(limits) {
   const rows = limits.map((l) => `  ('${l.key}', ${l.max}, ${l.min})`).join(',\n');
-  return `-- Создано scripts/gen-clinic-limits.mjs из games-src/priem-patsienta/app.js — не правьте вручную.
+  return `-- Создано scripts/gen-clinic-limits.mjs из games-src/priem-patsienta/engine.js — не правьте вручную.
 -- Пределы баллов за случай «Приёма пациента» в обычном режиме (в хардкоре вдвое больше), см. clinic_class_v4.sql.
 -- Изменили случаи в игре — выполните npm run clinic:limits и примените этот файл. Повторный запуск безопасен.
 

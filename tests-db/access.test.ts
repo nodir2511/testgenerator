@@ -1418,18 +1418,32 @@ describe('проверка безопасности 7.12.2026 (security_round6.s
   });
 });
 
-describe('занятия «Приём пациента»: баллы ординатора (clinic_class_v4.sql)', () => {
-  /** Учитель (админ) создаёт занятие, ординатор входит анонимно; всё в одной транзакции */
-  const inClass = <T>(modes: string[], fn: (q: Q, rep: (key: string | null, pts: number) => Promise<any>, code: string) => Promise<T>) =>
+describe('занятия «Приём пациента»: баллы ординатора (clinic_class_v4.sql, clinic_class_v5.sql, clinic_report_lock.sql)', () => {
+  /** Запросы от имени Edge Function clinic-report (сервисный ключ) */
+  const asService = async (q: Q) => {
+    await q('reset role');
+    await q("select set_config('request.jwt.claims', '{\"role\":\"service_role\"}', true)");
+    await q('set local role service_role');
+  };
+  const asAnon = async (q: Q) => {
+    await q('reset role');
+    await q("select set_config('request.jwt.claims', '', true)");
+    await q('set local role anon');
+  };
+  /**
+   * Учитель (админ) создаёт занятие, ординатор входит анонимно, результат записывает функция clinic-report
+   * (clinic_report_verified сервисным ключом, баллы уже пересчитаны по журналу); всё в одной транзакции
+   */
+  const inClass = <T>(modes: string[], fn: (q: Q, rep: (key: string | null, pts: number, hard?: boolean) => Promise<any>, code: string, me: any) => Promise<T>) =>
     as(db.admin, s.users.admin, async (q) => {
       const code = (await q('select public.clinic_create($1, $2::text[], $3::text[]) as c', ['Занятие', ['hp', 'graves'], modes]))[0].c;
-      await q('reset role');
-      await q("select set_config('request.jwt.claims', '', true)");
-      await q('set local role anon');
+      await asAnon(q);
       const me = (await q("select public.clinic_join($1, 'Ординатор') as r", [code]))[0].r;
-      const rep = async (key: string | null, pts: number) =>
-        (await q('select public.clinic_report($1, $2, $3, $4, $5) as r', [code, me.n, me.secret, key, pts]))[0].r;
-      return fn(q, rep, code);
+      const rep = async (key: string | null, pts: number, hard = false) => {
+        await asService(q);
+        return (await q('select public.clinic_report_verified($1, $2, $3, $4, $5, $6) as r', [code, me.n, me.secret, key, pts, hard]))[0].r;
+      };
+      return fn(q, rep, code, me);
     });
   const limit = async (key: string) => (await db.admin.query('select max_pts, min_pts from public.clinic_case_limits where key = $1', [key])).rows[0];
 
@@ -1439,14 +1453,52 @@ describe('занятия «Приём пациента»: баллы ордин�
     expect(cases.filter((k: string) => !have.includes(k))).toEqual([]);
   });
 
-  it('больше максимума случая не засчитать: в обычном режиме — максимум, с хардкором — вдвое', async () => {
+  it('записать баллы может только сервисный ключ: анониму и вошедшим clinic_report_verified и старый clinic_report закрыты', async () => {
+    const rows = (await db.admin.query(
+      `select r, has_function_privilege(r, 'public.clinic_report_verified(text, int, text, text, int, boolean)', 'execute') v,
+              has_function_privilege(r, 'public.clinic_report(text, int, text, text, int)', 'execute') o
+         from unnest(array['anon', 'authenticated', 'service_role']) r`)).rows;
+    expect(rows).toEqual([
+      { r: 'anon', v: false, o: false },
+      { r: 'authenticated', v: false, o: false },
+      { r: 'service_role', v: true, o: false },
+    ]);
+    const errs = await inClass(['norm'], async (q, _rep, code, me) => {
+      await asAnon(q);
+      const a = await rejected(q, 'select public.clinic_report_verified($1, $2, $3, $4, $5, $6)', [code, me.n, me.secret, 'hp', 100, false]);
+      const b = await rejected(q, 'select public.clinic_report($1, $2, $3, $4, $5)', [code, me.n, me.secret, 'hp', 100]);
+      await switchUser(q, s.users.owner);
+      const c = await rejected(q, 'select public.clinic_report_verified($1, $2, $3, $4, $5, $6)', [code, me.n, me.secret, 'hp', 100, false]);
+      // Даже сервисному ключу старая функция ничего не записывает
+      await asService(q);
+      const d = await rejected(q, 'select public.clinic_report($1, $2, $3, $4, $5)', [code, me.n, me.secret, 'hp', 100]);
+      return [a, b, c, d];
+    });
+    expect(errs.slice(0, 3).every((e) => e && /permission denied/.test(e))).toBe(true);
+    expect(errs[3]).toBeTruthy();
+  });
+
+  it('больше максимума случая не засчитать: в обычном режиме — максимум, в хардкоре — вдвое', async () => {
     const hp = await limit('hp');
     expect(hp.max_pts).toBeGreaterThan(0);
     expect(hp.max_pts).toBeLessThan(1000);
-    const norm = await inClass(['norm'], async (_q, rep) => (await rep('hp', 1000)).score);
+    const norm = await inClass(['norm', 'hard'], async (_q, rep) => (await rep('hp', 1000)).score);
     expect(norm).toBe(hp.max_pts);
-    const hard = await inClass(['norm', 'hard'], async (_q, rep) => (await rep('hp', 1000)).score);
+    const hard = await inClass(['norm', 'hard'], async (_q, rep) => (await rep('hp', 1000, true)).score);
     expect(hard).toBe(2 * hp.max_pts);
+  });
+
+  it('режим проверяется по занятию: хардкор без разрешения учителя и обычный при «только хардкор» отклоняются', async () => {
+    const errs = await inClass(['norm'], async (q, rep) => {
+      await q('savepoint a');
+      try { await rep('hp', 100, true); return null; } catch (e: any) { await q('rollback to savepoint a'); return String(e.message); }
+    });
+    expect(errs).toMatch(/Хардкор/);
+    const errs2 = await inClass(['hard'], async (q, rep) => {
+      await q('savepoint a');
+      try { await rep('hp', 100, false); return null; } catch (e: any) { await q('rollback to savepoint a'); return String(e.message); }
+    });
+    expect(errs2).toMatch(/Обычный режим/);
   });
 
   it('меньше минимума тоже не записать, честные баллы проходят как есть', async () => {
@@ -1455,16 +1507,19 @@ describe('занятия «Приём пациента»: баллы ордин�
     expect(r).toEqual([g.min_pts, g.min_pts + 37]);
   });
 
-  it('случай не из занятия, неизвестный и пустой ключ отклоняются', async () => {
-    const errs = await inClass(['norm'], async (q, rep) => {
+  it('случай не из занятия, неизвестный и пустой ключ отклоняются, неверный секрет — тоже', async () => {
+    const errs = await inClass(['norm'], async (q, rep, code, me) => {
       const out: (string | null)[] = [];
       for (const k of ['storm', 'nope', null]) {
         await q('savepoint a');
         try { await rep(k, 10); out.push(null); await q('release savepoint a'); } catch (e: any) { out.push(String(e.message)); await q('rollback to savepoint a'); }
       }
+      await asService(q);
+      out.push(await rejected(q, 'select public.clinic_report_verified($1, $2, $3, $4, $5, $6)', [code, me.n, 'чужой', 'hp', 10, false]));
       return out;
     });
-    expect(errs.every((e) => e && /нет в занятии/.test(e))).toBe(true);
+    expect(errs.slice(0, 3).every((e) => e && /нет в занятии/.test(e))).toBe(true);
+    expect(errs[3]).toMatch(/Вход не подтверждён/);
   });
 
   it('учитель не создаст занятие с неизвестным случаем', async () => {
@@ -1483,9 +1538,6 @@ describe('занятия «Приём пациента»: баллы ордин�
     const r = await inClass(['norm'], async (q, rep, code) => {
       await switchUser(q, s.users.admin);
       await q('select public.clinic_close($1)', [code]);
-      await q('reset role');
-      await q("select set_config('request.jwt.claims', '', true)");
-      await q('set local role anon');
       return rep('hp', 50);
     });
     expect(r).toMatchObject({ ok: false, reason: 'closed' });

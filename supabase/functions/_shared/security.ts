@@ -55,7 +55,9 @@ export async function rateLimitOk(sb: Sb, key: string, limit: Limit): Promise<bo
 export const RATE_LIMITED_TEXT = 'Слишком много запросов. Подождите минуту и повторите.';
 
 export type SecurityKind =
-  | 'bad_jwt' | 'not_admin' | 'bad_init_data' | 'bad_webhook_secret' | 'bad_cron_secret' | 'rate_limited' | 'self_change_refused';
+  | 'bad_jwt' | 'not_admin' | 'bad_init_data' | 'bad_webhook_secret' | 'bad_cron_secret' | 'rate_limited' | 'self_change_refused'
+  // «Приём пациента» (clinic-report): журнал приёма невозможен; баллы игры не совпали с пересчётом сервера
+  | 'clinic_bad_log' | 'clinic_pts_mismatch';
 
 export interface SecurityEvent {
   kind: SecurityKind;

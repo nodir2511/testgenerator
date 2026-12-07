@@ -24,7 +24,12 @@ export function rng(seed: number) {
 }
 
 /** Скрипты игры в порядке index.html: engine.js (если уже есть) как глобальный PRIEM, затем app.js */
-export function gameScripts(): string[] {
+export function gameScripts(built = false): string[] {
+  if (built) {
+    // Как в браузере: собранные npm run games:build файлы из public
+    const pub = path.join(root, 'public/games/priem-patsienta');
+    return ['engine.js', 'app.js'].map((f) => fs.readFileSync(path.join(pub, f), 'utf8'));
+  }
   const out: string[] = [];
   if (fs.existsSync(ENGINE_SRC)) {
     const r = buildSync({ entryPoints: [ENGINE_SRC], bundle: true, format: 'iife', globalName: 'PRIEM', write: false, target: 'es2017', charset: 'utf8' });
@@ -73,7 +78,7 @@ export class Game {
   reports: Any[] = [];
   private tid = 0;
 
-  constructor(seed: number, opts: { classKeys?: string[] } = {}) {
+  constructor(seed: number, opts: { classKeys?: string[]; built?: boolean } = {}) {
     const store = new Map<string, string>();
     const doc = {
       getElementById: (id: string) => {
@@ -123,7 +128,7 @@ export class Game {
     ctx.__rnd = rng(seed);
     vm.runInContext('Math.random = __rnd; Date.now = (function(){ var t = 1700000000000; return function(){ return t += 1000; }; })();', ctx);
     this.ctx = ctx;
-    for (const src of gameScripts()) vm.runInContext(src, ctx);
+    for (const src of gameScripts(opts.built)) vm.runInContext(src, ctx);
     this.timers = []; // проверка «главный экран не виден» и прочее при загрузке не нужны
   }
 
@@ -190,10 +195,10 @@ const EVP: Record<string, number> = { best: 10, ok: 0, bad: -5, danger: -10 };
  * Пройти случай bi от выбора режима до «Что было дальше». Выбор действий — по стратегии:
  * best — всё нужное и лучшие решения, worst — ненужное и худшие, rand — случайно (с повторами и лишними нажатиями).
  */
-export function playCase(bi: number, strategy: Strategy, seed: number, hard: boolean, opts: { classMode?: boolean } = {}): PlayResult {
-  const g0 = new Game(seed);
+export function playCase(bi: number, strategy: Strategy, seed: number, hard: boolean, opts: { classMode?: boolean; built?: boolean } = {}): PlayResult {
+  const g0 = new Game(seed, { built: opts.built });
   const key: string = g0.run(`BASE[${bi}].key`);
-  const g = opts.classMode ? new Game(seed, { classKeys: [key] }) : g0;
+  const g = opts.classMode ? new Game(seed, { classKeys: [key], built: opts.built }) : g0;
   const R = rng(seed * 7919 + 17);
   const pick = <T>(a: T[]): T => a[Math.floor(R() * a.length)];
   const perm = <T>(a: T[]): T[] => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
@@ -319,4 +324,21 @@ export function playCase(bi: number, strategy: Strategy, seed: number, hard: boo
   }
   const s = S();
   return { key, name: C().name, pts: s.pts, ph: s.ph, hard: !!s.hard, log: s.log ?? null, vi: C().vi ?? null, reports: g.reports };
+}
+
+export interface GoldenRow { id: string; key: string; name: string; pts: number; ph: number }
+
+/** Сценарии: каждый случай — лучшая и худшая игра в обоих режимах и четыре случайные (одна в хардкоре) */
+export function scenarios(): { id: string; bi: number; strategy: Strategy; seed: number; hard: boolean }[] {
+  const n: number = new Game(1).run('BASE.length');
+  const out: { id: string; bi: number; strategy: Strategy; seed: number; hard: boolean }[] = [];
+  for (let bi = 0; bi < n; bi++) {
+    const add = (strategy: Strategy, seed: number, hard: boolean) => out.push({ id: `${bi}:${strategy}:${seed}:${hard ? 'hard' : 'norm'}`, bi, strategy, seed, hard });
+    add('best', 11 + bi, false);
+    add('best', 12 + bi, true);
+    add('worst', 13 + bi, false);
+    add('worst', 14 + bi, true);
+    for (let k = 0; k < 4; k++) add('rand', 100 + bi * 10 + k, k === 3);
+  }
+  return out;
 }

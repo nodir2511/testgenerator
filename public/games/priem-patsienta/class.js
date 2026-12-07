@@ -41,6 +41,23 @@
       });
     });
   }
+  // Результат случая — Edge Function clinic-report (регион базы; text/plain — без CORS-предпроверки)
+  function report(body) {
+    return fetch(cfg.url + '/functions/v1/clinic-report?forceFunctionRegion=ap-northeast-2', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) {
+        if (!r.ok) {
+          var e = new Error((j && j.error) || 'Нет связи с сервером');
+          e.status = r.status;
+          throw e;
+        }
+        return j;
+      });
+    });
+  }
   // Кнопка в шапке: вне занятия — «Ввести код», в занятии — «Выйти»
   function addCodeBtn(inClass) {
     var rb = document.getElementById('btnReset');
@@ -86,9 +103,18 @@
   function flush() {
     var q = readJ(QUEUE_KEY) || [];
     if (!q.length || sending || !auth) return;
-    sending = true;
     var it = q[0];
-    rpc('clinic_report', { p_code: code, p_n: auth.n, p_secret: auth.secret, p_key: it.k, p_pts: it.p })
+    if (!it.g) {
+      // Результат без журнала (приём начат в прежней версии игры): сервер его не проверит и не примет
+      q.shift();
+      writeJ(QUEUE_KEY, q);
+      chip('Этот случай не засчитан: пройдите его заново (кнопка «Этот случай заново»)');
+      flush();
+      return;
+    }
+    sending = true;
+    // Баллы считает сервер: он повторяет журнал приёма по правилам игры (Edge Function clinic-report)
+    report({ code: code, n: auth.n, secret: auth.secret, key: it.k, pts: it.p, vi: it.g.vi, hard: it.g.hard, log: it.g.log })
       .then(function (r) {
         var cur = readJ(QUEUE_KEY) || [];
         cur.shift();
@@ -111,9 +137,10 @@
         }
       });
   }
-  C.report = function (key, pts) {
+  // proof — { v, vi, hard, log } от app.js (recordAttempt): вариант пациента, режим и журнал действий
+  C.report = function (key, pts, proof) {
     var q = readJ(QUEUE_KEY) || [];
-    q.push({ k: key, p: Math.round(pts || 0) });
+    q.push({ k: key, p: Math.round(pts || 0), g: proof && proof.log ? proof : null });
     writeJ(QUEUE_KEY, q);
     chip();
     flush();
