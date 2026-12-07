@@ -75,6 +75,8 @@ export const SCHEMA_FILES = [
   'question_reports.sql',
   'ticket_batch_share.sql',
   'security_round6.sql',
+  'clinic_class_v4.sql',
+  'clinic_case_limits.sql',
 ];
 
 /** Файлы с данными, а не со схемой: в тестовую базу не применяются */

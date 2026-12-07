@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:db": "vitest run --config vitest.db.config.ts",
     "theme:dark": "node scripts/gen-dark-css.mjs",
-    "games:build": "node scripts/build-games.mjs"
+    "games:build": "node scripts/build-games.mjs",
+    "clinic:limits": "node scripts/gen-clinic-limits.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
