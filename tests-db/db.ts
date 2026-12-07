@@ -78,6 +78,7 @@ export const SCHEMA_FILES = [
   'security_round7.sql',
   'clinic_class_v4.sql',
   'clinic_case_limits.sql',
+  'game_v7.sql',
 ];
 
 /** Файлы с данными, а не со схемой: в тестовую базу не применяются */

@@ -161,7 +161,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 **Занятия «Приём пациента»** (`supabase/sql/clinic_class.sql`): `clinic_sessions(code, host_id, title, case_keys, modes, status)` (modes — доступные режимы игры: norm, hard; если один, игра выбирает его сама), `clinic_players(code, n, name, secret, results, score)`. Прямого доступа к таблицам нет; всё через RPC: `clinic_create`, `clinic_board`, `clinic_close`, `clinic_delete` (каскадом убирает участников), `clinic_my_sessions` (учитель) и `clinic_info`, `clinic_join`, `clinic_state`, `clinic_report`, `clinic_standing` (место и число участников, `clinic_class_v2.sql`, `clinic_class_v3.sql`: `clinic_lock` закрывает вход, `entry_closed`) (ординатор без входа, по секрету из `localStorage`). Засчитывается первое прохождение случая (повтор баллы не меняет, после закрытия занятия отчёты не принимаются). Баллы присылает игра, но сервер ограничивает их пределами случая (`clinic_class_v4.sql`): таблица `clinic_case_limits(key, max_pts, min_pts)` — максимум и минимум в обычном режиме (в хардкоре вдвое, только если хардкор разрешён на занятии); `clinic_report` отклоняет ключ не из занятия или без пределов, `clinic_create` — неизвестный случай. Пределы создаёт `npm run clinic:limits` (`scripts/gen-clinic-limits.mjs` читает `BASE` из `games-src/priem-patsienta/app.js` и пишет `supabase/sql/clinic_case_limits.sql`); **после любого изменения случаев перезапустите скрипт и примените файл до выкладки игры** (`tests/clinicLimits.test.ts` падает, если файл устарел). Остаточный риск: ответы на сервере не проверяются, ординатор может прислать максимум за случай (в хардкор-занятии — удвоенный, даже играя в обычном режиме). Экран учителя — `ClinicClass.tsx` + `clinic.css` (своя тёмная тема и шрифты как в игре, от темы сайта не зависит), опрос `clinic_board` раз в 3 с; кнопка «Проектор» открывает `/clinic/КОД` (`ClinicScreen.tsx`, таблица мест общая — `PlacesBox`). В игре режим включается ссылкой `?c=КОД` или кнопкой «Ввести код» в шапке (`public/games/priem-patsienta/class.js`, `config.js` — публичный URL и anon-ключ); список случаев для выбора — `cases.json`, при добавлении случая в `app.js` обновите его. Механики случая (`games-src/priem-patsienta/app.js`): **порядок случаев** в теме случайный и свой у каждого браузера (`ORD`, хранится в сохранении, сбрасывается кнопкой «Начать заново»; в занятии порядок задаёт `CLASS.keys`), на вкладках только «Случай N» без имени пациента; **повторный визит** — поле `follow` у случая или у варианта пациента (`{id, when, need, not, text, labs, q, opts}`; `need`/`not` — коды назначений, без которых визит не состоится; `opts` как у событий: текст, оценка best|ok|bad|danger, `{flag}`, пояснение), идёт после подписи назначений (`fuList`, `fuView`, состояние `s.fu`, `s.fuLog`), баллы по `EVP`, флаги читает `outcome` случая, итог считает `finishCase`; **снимки** — `imgSvg` рисует SVG по тексту результата для `ecg`, `karyo`, `scint`, `mrihyp`, `xray` (`IMG_T`, разбор текста регулярными выражениями: ритм и ЧСС, кариотип, накопление, луковицы, свободный газ), окно `openImg`; в хардкоре до конца приёма текст результата скрыт (`blind`, `txView`), в обычном режиме показано заключение и пометки на рисунке; **источник** — поле `src` у варианта пациента, показывается в итоге случая. Пробный проход учителя (для презентации): `?demo=ключ,ключ…` (и `&m=norm|hard`, если режим один) — случаи по списку без имени и без занятия, `CLASS.report` ничего не отправляет, ответы («Правильный приём») доступны, прогресс в `localStorage` (`priem-class-progress-demo-…`), кнопка «Пройти заново» его сбрасывает; ссылку строит `demoUrl` в `ClinicClass.tsx` (кнопка «🎓 Пройти самому» в занятии и при выборе случаев).
 
 **Своя игра**:
-- `game_sessions(code, host_id, teams, board, buzz, input)` — живое состояние, Realtime.
+- `game_sessions(code, host_id, teams, board, buzz, input, rt)` — живое состояние. Читает напрямую только ведущий (свои игры); остальные — `game_get(код)` без `host_id`. `rt` — случайный ключ канала Realtime Broadcast `game:<rt>` (`game_v7.sql`).
 - `game_secrets(code, n, secret, pin, fails)` — ключи команд.
 - `game_bids(code, n, amount, t)`
 - `game_net(code, n, rtt, err, updated_at)` — задержка и погрешность часов телефонов команд; доступ только через RPC
@@ -192,7 +192,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 | Подборы | `owner_question_usage(p_subject_id, p_days)` → `{totals, topics, top, unused}` (главный админ) |
 | Мониторинг | `report_client_error(p_message, p_stack, p_url, …)` |
 | Telegram | `create_telegram_link_code()` → код для `/start КОД` |
-| Игра | `game_create`, `game_join`, `game_rejoin`, `game_rename`, `game_remove_team`, `game_team_pins`, `game_is_host`, `game_buzz`, `game_buzz_clear`, `game_buzz_drop`, `game_check`, `game_team_act`, `game_bids_get`, `game_sync_seq`, `game_time`, `game_now_ms`, `game_has_n`, `game_net_report`, `game_net_get` (связь телефонов, видит ведущий). `game_buzz(p_code, p_n, p_secret, p_t, p_seq, p_err)` строит очередь по времени касания по серверным часам |
+| Игра | `game_create`, `game_get` (игра по коду без `host_id` и `rt`, плюс `topic` — канал Broadcast; анониму можно), `game_join`, `game_rejoin`, `game_rename`, `game_remove_team`, `game_team_pins`, `game_is_host`, `game_buzz`, `game_buzz_clear`, `game_buzz_drop`, `game_check`, `game_team_act`, `game_bids_get`, `game_sync_seq`, `game_time`, `game_now_ms`, `game_has_n`, `game_net_report`, `game_net_get` (связь телефонов, видит ведущий). `game_buzz(p_code, p_n, p_secret, p_t, p_seq, p_err)` строит очередь по времени касания по серверным часам |
 
 ### 4.3 Триггеры
 
@@ -211,6 +211,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 | tickets, ticket_questions | `guard_ticket_insert` | не-админ дописывает билеты только в партию моложе 2 минут и в пределах `generation_settings` |
 | generation_settings | `trg_generation_settings_stamp` | `updated_at` и `updated_by` |
 | subjects, chapters, topics, questions, profiles | `set_*_updated_at` → `handle_updated_at` | `updated_at` |
+| game_sessions | `game_sessions_broadcast` (after update, delete) | `realtime.send` в открытый канал `game:<rt>`: событие `row` — строка без `host_id` и `rt`, `delete` — `{code}`; сбой рассылки гасится (`game_v7.sql`) |
 
 ### 4.4 RLS (кратко; точный текст — `select * from pg_policies`)
 
@@ -225,7 +226,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 - **exam_links, exam_attempts**: только SELECT, и только своих запусков (`created_by`) или главному админу; попытки — через `exists` по `exam_links`. INSERT, UPDATE и DELETE у ролей API отозваны — пишут RPC и сервисный ключ. У учеников (без входа на сайт) доступа нет вовсе.
 - **question_usage**: SELECT для вошедших; пишет только триггер.
 - **duplicate_dismissals**: просмотр, добавление и удаление — `can_manage_question` (админ и главный админ, админ по предметам — только своих предметов). **client_errors**: только owner (пишется через RPC `report_client_error`).
-- **Анонимы**: `security_round4.sql` отозвал все права на таблицы, кроме SELECT на `game_sessions`; игра ходит через `game_*` (security definer).
+- **Анонимы**: прав на таблицы нет (`security_round4.sql`, SELECT на `game_sessions` снят в `game_v7.sql`); игра ходит через `game_*` (security definer), живые изменения — Realtime Broadcast.
 - **profiles**:
   - SELECT — себя или админ.
   - UPDATE — себя; owner — всех; админ — не-админов.
@@ -236,7 +237,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 - **security_events**: SELECT — только главный админ (`is_owner()`); записи из приложения нет — только `log_security_event` (сервисный ключ). **rate_limits**: недоступна ролям API.
 - **generation_usage**: SELECT — своё или админ.
 - **generation_settings**: SELECT — все, UPDATE — админ.
-- **game_\***: ведущий через `host_id`. Команды ходят только через RPC с секретом.
+- **game_\***: ведущий через `host_id` (`game_sessions_host_read` — только свои игры). Команды ходят только через RPC с секретом, читают игру через `game_get`.
 
 ## 5. SQL-файлы (`supabase/sql`)
 
@@ -290,7 +291,8 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 | `stale_batches.sql` | автоочистка забытых наборов: `ticket_batches.last_used_at`, `touch_ticket_batch` (сайт), `stale_ticket_batches` (сухой прогон), `cleanup_stale_ticket_batches` (только сервис); расписание — `stale_batches_cron.sql` (pg_cron, в `SCHEMA_FILES` не входит) |
 | `exam_links.sql` | «Билеты классу»: таблицы `exam_links` и `exam_attempts` с RLS, RPC `exam_link_create`, `exam_link_close`, `exam_attempt_save`, `exam_attempt_close`, `exam_attempt_focus`, `exam_attempt_away_check`, `exam_attempt_copy`, `exam_attempt_advance`, `exam_attempt_reopen`, `exam_session_start`, `exam_attempt_set_variant`. **Применяется до деплоя `tg-exam` и до сайта** (раздел 13; сайт читает столбцы `away_*` — без них таблица запуска не загрузится); в `tests-db/db.ts` (`SCHEMA_FILES`) стоит после него только `site_tips.sql` |
 | `site_tips.sql` | подсказки «А вы знали?»: таблицы `site_tips`, `site_tip_seen` с RLS, `add_site_tip`, `next_site_tips` и сами подсказки к функциям 0.97+. **Применяется после `site_releases.sql` и `telegram_release_notify.sql`**, до деплоя сайта (без него сайт просто не показывает подсказки); в `SCHEMA_FILES` стоит последним |
-| `game.sql`, `game_v2.sql` … `game_v6.sql`, `game_pack_chemistry.sql` (пакет вопросов по химии) | «Своя игра» по версиям; все применены (v6 — 1 ноября 2026) |
+| `game.sql`, `game_v2.sql` … `game_v6.sql`, `game_pack_chemistry.sql` (пакет вопросов по химии) | «Своя игра» по версиям; применены (v6 — 1 ноября 2026) |
+| `game_v7.sql` | «Своя игра»: список игр закрыт — анониму нет SELECT на `game_sessions`, читает только ведущий; `game_get`, ключ канала `rt`, триггер рассылки Broadcast. **Применяется после деплоя сайта** (новый сайт без `game_get` работает по-старому — PGRST202; старый сайт после применения анонимам игру не покажет); в `SCHEMA_FILES` стоит последним. Realtime в настройках проекта должен разрешать открытые каналы («Allow public access», по умолчанию включено) |
 
 
 ## 6. Сайт
@@ -617,7 +619,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 1. Ведущий (`GameHost`, только owner) вызывает `game_create`.
 2. Пакет вопросов берётся из `game_packs`.
 3. Ведущий пишет `game_sessions.board` (табло, таймер, счёт).
-4. Все экраны подписаны на Realtime: канал `game-<код>-<случайный суффикс>`, `postgres_changes` по `game_sessions` с фильтром `code=eq.<код>` (`useGameSession` в `src/game/api.ts`).
+4. Все экраны читают игру через `game_get(код)` (раз в 4 с и после подключения канала) и слушают Realtime Broadcast: открытый канал `game:<rt>` из ответа `game_get`, события `row`/`delete` шлёт триггер `game_sessions_broadcast` (`useGameSession` и `listenGameTopic` в `src/game/api.ts`; канал с одним именем в клиенте один — его делят все экраны вкладки). Если в базе нет `game_get` (PGRST202), хук работает по-старому: чтение таблицы и `postgres_changes`.
 5. Команды (`GamePlay`) входят через `game_join`, `game_rejoin` (ПИН) и отвечают через `game_buzz`, `game_team_act` с секретом из `game_secrets`.
 6. Время синхронизируется через `game_time` (`useServerClock`).
 7. Итоги и разбор попадают в `game_results`; выгрузка в Excel — `review.ts`.
@@ -786,6 +788,7 @@ scratch/, temp_docs/    Рабочие материалы, в git нет
 - «Билеты классу»: запускаются только обычные наборы — кластерные (`generation_params.source = 'cluster'`) отклоняет и `exam_link_create`, и интерфейс (`canLaunchBatch`).
 - «Приём пациента»: баллы ординатора сервер ограничивает пределами из `clinic_case_limits`. Добавили или изменили случай в игре — `npm run clinic:limits` и примените `clinic_case_limits.sql` **до** выкладки игры, иначе новый случай не выбрать в занятии, а лишние баллы срежутся.
 - Анонимы не имеют прав на таблицы (`security_round4.sql`): новые таблицы для игры открывайте только через `security definer`-функции.
+- Анонимы не имеют прав на таблицы (`security_round4.sql`, `game_v7.sql`): новые таблицы для игры открывайте только через `security definer`-функции. Живые данные игры анонимам — только Broadcast из базы; `postgres_changes` проверяет RLS и анониму ничего не пришлёт. Новые поля `game_sessions`, которых не должно быть у команд, вычитайте и в `game_get`, и в `game_sessions_broadcast`.
 - Ежедневные тесты: `daily_test_items.position` обязана идти в порядке бланка (тесты → соответствия → открытые) — на этом держатся ключ, ответы, `details.qids` и разбор; импорт обязан так расставить позиции; `options[].order_index` 1..4 и правых `matching_items[].order_index` 1..5 (подряд, с единицы, в печатном порядке) — иначе `docxExport` напечатает неверные номера. Правка ключа меняет только снимок: из банка вопросов ключ ежедневного теста не берётся и не обновляется. Таблицы закрыты для сайта, читает и пишет только `tg-app`.
 - Путь проекта на кириллице («генератор тестов»): в командах берите его в кавычки. Git предупреждает о CRLF, это нормально.
 

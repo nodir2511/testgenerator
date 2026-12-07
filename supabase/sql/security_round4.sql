@@ -1,14 +1,14 @@
 -- Безопасность, раунд 4 (аудит 2026-11-07). Повторный запуск безопасен.
 --
 -- 1) Анонимам (без входа) не нужны права на таблицы: игра ходит через security definer-функции game_*,
---    а подписка на игру читает только game_sessions (политика game_sessions_read).
+--    (до game_v7.sql здесь оставалось чтение game_sessions для подписки на игру; теперь его нет).
 -- 2) Права TRUNCATE / REFERENCES / TRIGGER не нужны никому из ролей API.
 -- 3) Триггерные функции не должны вызываться через /rest/v1/rpc.
 -- 4) Индексы на внешние ключи (советы Supabase) и порядок в корзине вопросов.
 
--- 1. Таблицы: анониму оставляем только чтение game_sessions
+-- 1. Таблицы: анониму — ничего
 revoke all on all tables in schema public from anon;
-grant select on public.game_sessions to anon;
+-- game_sessions анониму тоже не нужна: с game_v7.sql игра читается через game_get и Realtime Broadcast
 
 -- Новые таблицы больше не выдаются анониму автоматически
 alter default privileges for role postgres revoke all on tables from anon;

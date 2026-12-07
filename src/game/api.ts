@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 
 export type Lang = 'both' | 'ru' | 'tj';
@@ -78,7 +79,6 @@ export interface GameBoard {
 export interface GameInput { seq?: number; cat?: number; bidders?: number[]; fs?: number[] }
 export interface GameSession {
   code: string;
-  host_id: string;
   teams: GameTeam[];
   board: GameBoard;
   buzz: GameBuzz[];
@@ -122,7 +122,6 @@ function normalize(row: any): GameSession {
   const base = freshBoard();
   return {
     code: row.code,
-    host_id: row.host_id,
     created_at: row.created_at,
     teams: Array.isArray(row.teams) ? row.teams : [],
     buzz: Array.isArray(row.buzz) ? row.buzz : [],
@@ -360,26 +359,88 @@ export function useTeamNet(code: string): Record<string, TeamNet> {
   return net;
 }
 
-/** Строка игры по коду: загрузка + realtime + подстраховка опросом. */
+type TopicHandler = (event: 'row' | 'delete' | 'ready', row: any) => void;
+interface TopicSub { ch: RealtimeChannel | null; handlers: Set<TopicHandler>; stop?: ReturnType<typeof setTimeout> }
+const topicSubs = new Map<string, TopicSub>();
+const topicClosing = new Map<string, Promise<unknown>>();
+
+/**
+ * Подписка на открытый Broadcast-канал игры (game:<ключ>, рассылает база — game_v7.sql).
+ * Канал с одним именем у клиента один (supabase.channel возвращает уже открытый), поэтому все экраны вкладки
+ * делят его; закрывается через 2 с после последнего слушателя, новый открывается только после закрытия старого.
+ */
+function listenGameTopic(topic: string, handler: TopicHandler): () => void {
+  let sub = topicSubs.get(topic);
+  if (sub) {
+    if (sub.stop) { clearTimeout(sub.stop); sub.stop = undefined; }
+    sub.handlers.add(handler);
+  } else {
+    const s: TopicSub = { ch: null, handlers: new Set([handler]) };
+    sub = s;
+    topicSubs.set(topic, s);
+    const open = () => {
+      if (topicSubs.get(topic) !== s) return;
+      const emit = (ev: 'row' | 'delete') => (msg: { payload?: any }) => s.handlers.forEach((h) => h(ev, msg.payload));
+      s.ch = supabase.channel(topic, { config: { private: false } })
+        .on('broadcast', { event: 'row' }, emit('row'))
+        .on('broadcast', { event: 'delete' }, emit('delete'))
+        // подключились (и после каждого переподключения): что пришло до подписки, догоняем чтением
+        .subscribe((status) => { if (status === 'SUBSCRIBED') s.handlers.forEach((h) => h('ready', null)); });
+    };
+    const prev = topicClosing.get(topic);
+    if (prev) prev.then(open, open); else open();
+  }
+  const s = sub;
+  return () => {
+    s.handlers.delete(handler);
+    if (s.handlers.size || s.stop) return;
+    s.stop = setTimeout(() => {
+      if (s.handlers.size || topicSubs.get(topic) !== s) return;
+      topicSubs.delete(topic);
+      if (!s.ch) return;
+      const p = supabase.removeChannel(s.ch).catch(() => undefined);
+      topicClosing.set(topic, p);
+      p.then(() => { if (topicClosing.get(topic) === p) topicClosing.delete(topic); });
+    }, 2000);
+  };
+}
+
+/** Строка игры по коду: загрузка (game_get) + Realtime Broadcast + подстраховка опросом. */
 export function useGameSession(code: string | null) {
   const [session, setSession] = useState<GameSession | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'missing'>('loading');
   const [connected, setConnected] = useState(true);
+  // канал Broadcast игры; 'legacy' — в базе ещё нет game_get (game_v7.sql не применён): старый путь через таблицу
+  const [topic, setTopic] = useState<string | null>(null);
   const fails = useRef(0);
   const failed = () => { fails.current += 1; if (fails.current >= 2) setConnected(false); };
   // Ответ опроса, отправленного раньше последнего события или более нового запроса, устарел: его не применяем
   const reqId = useRef(0);
   const lastEventAt = useRef(0);
+  const legacy = useRef(false);
 
   const refetch = useCallback(async () => {
     if (!code) return;
     const started = performance.now();
     const id = ++reqId.current;
     try {
-      const { data, error } = await supabase.from('game_sessions').select('*').eq('code', code).maybeSingle();
-      if (error) { failed(); return; }
+      let data: any = null;
+      if (!legacy.current) {
+        const res = await supabase.rpc('game_get', { p_code: code });
+        if (res.error?.code === 'PGRST202') legacy.current = true;
+        else if (res.error) { failed(); return; }
+        else data = res.data;
+      }
+      if (legacy.current) {
+        const res = await supabase.from('game_sessions').select('*').eq('code', code).maybeSingle();
+        // таблица закрыта — значит, game_v7.sql уже применили: со следующего раза снова game_get
+        if (res.error) { legacy.current = false; failed(); return; }
+        data = res.data;
+      }
       fails.current = 0;
       setConnected(true);
+      if (data?.topic) setTopic(data.topic);
+      else if (legacy.current) setTopic('legacy');
       if (id !== reqId.current || lastEventAt.current > started) return;
       if (data) { setSession(normalize(data)); setState('ready'); }
       else setState((s) => (s === 'ready' ? s : 'missing'));
@@ -397,20 +458,37 @@ export function useGameSession(code: string | null) {
 
   useEffect(() => {
     if (!code) return;
-    setSession(null); setState('loading');
+    setSession(null); setState('loading'); setTopic(null);
+    legacy.current = false;
     refetch();
-    const ch = supabase
-      .channel(`game-${code}-${Math.random().toString(36).slice(2, 8)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'game_sessions', filter: `code=eq.${code}` }, (payload: any) => {
-        lastEventAt.current = performance.now();
-        if (payload.eventType === 'DELETE') { setState('missing'); return; }
-        if (payload.new && payload.new.board !== undefined) { setSession(normalize(payload.new)); setState('ready'); }
-        else refetch();
-      })
-      .subscribe();
     const poll = setInterval(refetch, 4000);
-    return () => { clearInterval(poll); supabase.removeChannel(ch); };
+    return () => { clearInterval(poll); };
   }, [code, refetch]);
+
+  // живые изменения: Broadcast-канал игры (ключ канала приходит из game_get)
+  useEffect(() => {
+    if (!code || !topic) return;
+    const apply = (row: any) => {
+      lastEventAt.current = performance.now();
+      if (row && row.board !== undefined) { setSession(normalize(row)); setState('ready'); }
+      else refetch();
+    };
+    if (topic === 'legacy') {
+      const ch = supabase
+        .channel(`game-${code}-${Math.random().toString(36).slice(2, 8)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'game_sessions', filter: `code=eq.${code}` }, (payload: any) => {
+          if (payload.eventType === 'DELETE') { lastEventAt.current = performance.now(); setState('missing'); return; }
+          apply(payload.new);
+        })
+        .subscribe();
+      return () => { supabase.removeChannel(ch); };
+    }
+    return listenGameTopic(topic, (event, row) => {
+      if (event === 'ready') { refetch(); return; }
+      if (event === 'delete') { lastEventAt.current = performance.now(); setState('missing'); return; }
+      apply(row);
+    });
+  }, [code, topic, refetch]);
 
   return { session, state, refetch, connected };
 }
