@@ -9,10 +9,12 @@
 // Секреты: TELEGRAM_BOT_TOKEN (SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY задаёт сам Supabase).
 // Сообщение короткое: счётчики по версии («Новое на сайте (1)», «Мелкие исправления (2)»), кнопка «Подробнее»
 // (раздел «Что нового» на сайте, адрес — секрет SITE_URL) и кнопка «/release 1.0.0» — полное описание версии в чате.
-// Необязательно: RELEASE_NOTIFY_SECRET — если задан, вызов принимается только с заголовком x-cron-secret
-// с тем же значением (его же нужно добавить в задание pg_cron).
+// Обязательно: RELEASE_NOTIFY_SECRET — вызов принимается только с заголовком x-cron-secret с тем же значением
+// (задание pg_cron берёт его из Vault, запись release_notify_secret; см. supabase/sql/security_round7.sql).
+// Секрет не задан — функция отказывает всем (403).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { clientIp, cronAuthorized, logSecurityEvent } from '../_shared/security.ts';
 import { itemVisible, rankOf, releaseSummaryLines, RELEASE_CB, type ReleaseItem, type ReleaseRow } from '../_shared/releases.ts';
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
@@ -38,7 +40,11 @@ async function sendMessage(chat: number, text: string, keyboard?: unknown[][]): 
 const CRON_SECRET = Deno.env.get('RELEASE_NOTIFY_SECRET');
 
 Deno.serve(async (req) => {
-  if (CRON_SECRET && req.headers.get('x-cron-secret') !== CRON_SECRET) return new Response('forbidden', { status: 403 });
+  if (!cronAuthorized(req.headers.get('x-cron-secret'), CRON_SECRET)) {
+    if (!CRON_SECRET) console.error('RELEASE_NOTIFY_SECRET is not set');
+    await logSecurityEvent(sb, { kind: 'bad_cron_secret', fn: 'release-notify', ip: clientIp(req) });
+    return new Response('forbidden', { status: 403 });
+  }
 
   // Берём только версии, у которых уже есть пункты: форма «Что нового» пишет версию и пункты двумя
   // запросами, и версия, занятая в этот промежуток, осталась бы неразосланной навсегда.

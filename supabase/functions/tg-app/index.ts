@@ -6,6 +6,10 @@
 //
 // Вход: поле `initData` в теле или заголовок X-Tg-Init-Data (Telegram initData). Подпись проверяется по токену бота,
 // аккаунт определяется по telegram_links (chat_id = id пользователя в личном чате).
+// Защита: CORS только для сайта (_shared/cors.ts; мини-приложение открывается с адреса сайта);
+// не больше 180 запросов в минуту и 30 отправок файлов (generate, resend, daily_send, blank_send) за 10 минут
+// от одного Telegram-аккаунта (RPC rate_limit_hit); неверная подпись и превышение лимита — в security_events.
+// Тело запроса — не больше 512 КБ.
 // Деплой:  supabase functions deploy tg-app --no-verify-jwt
 // Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot).
 
@@ -16,6 +20,9 @@ import { allowedSubjectIds, generateAndSend, deliverBatch, limitsFor, linkedUser
 import { MATCHING_ROWS, blankFor, maxPoints, scoreAnswers, type Answers, type Composition, type TicketKey } from '../_shared/omrScore.ts';
 import { canEditDailyKey, dailyGroups, dailyKeys, batchStats, checkDays, inCheckDay, dailyStats, keyOfSnapshots, withKey } from '../_shared/dailyTests.ts';
 import { verifyInitData } from '../_shared/tgInitData.ts';
+import { corsFor } from '../_shared/cors.ts';
+import { clientIp, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
+import { asObject, isUuid, isUuidList } from '../_shared/validate.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -27,12 +34,16 @@ const sb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession
 
 const MAX_AGE_SEC = 24 * 3600;
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type, x-tg-init-data, authorization, apikey, x-client-info',
-};
+const MAX_BODY = 512 * 1024;
+/** Все действия: обычная работа (проверка бланков — 2 запроса на работу) укладывается с большим запасом */
+const LIMIT_ALL = { windowSec: 60, max: 180 };
+/** Действия, после которых бот присылает файл */
+const LIMIT_SEND = { windowSec: 600, max: 30 };
+const SEND_ACTIONS = new Set(['generate', 'resend', 'daily_send', 'blank_send']);
+
+// CORS добавляет обёртка Deno.serve (внизу файла)
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 // ---------------- Данные ----------------
 type Counts = { test: number; matching: number; open: number };
@@ -79,13 +90,12 @@ async function tree(subjectId: string) {
 }
 
 // ---------------- Разбор запроса генерации ----------------
-const isIds = (v: unknown, max: number): v is string[] =>
-  Array.isArray(v) && v.length <= max && v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 64);
+const isIds = (v: unknown, max: number): v is string[] => isUuidList(v, max, true);
 const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
 const int = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : NaN);
 
 function parseGenerate(b: any, limits: Limits): { error: string } | { subjectId: string; chapterIds: string[]; topicIds: string[]; settings: T.Settings; lang: 'ru' | 'tg' | 'both' } {
-  if (typeof b.subjectId !== 'string' || !b.subjectId) return { error: 'Не выбран предмет' };
+  if (!isUuid(b.subjectId)) return { error: 'Не выбран предмет' };
   if (!isIds(b.chapterIds, 500) || !b.chapterIds.length) return { error: 'Выберите хотя бы одну главу' };
   const topicIds = b.topicIds === undefined ? [] : b.topicIds;
   if (!isIds(topicIds, 2000)) return { error: 'Некорректный список тем' };
@@ -133,7 +143,6 @@ async function batchKeys(userId: string, batchId: string) {
   return { title: batch.title as string, tickets };
 }
 
-const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 
 // Ежедневный тест: проверка видимости и активности, ключи по вариантам. null — теста нет или он недоступен.
 async function loadDaily(user: { id: string; role?: string }, testId: string) {
@@ -179,17 +188,29 @@ async function tgSend(chat: number, text: string) {
   }).catch(() => {});
 }
 
-Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+async function handle(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
 
   try {
-    const body = await req.json().catch(() => ({}));
+    const raw = await req.text();
+    if (raw.length > MAX_BODY) return json({ error: 'Слишком большой запрос' }, 413);
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(raw || '{}'); } catch { /* не JSON — пустой объект */ }
+    const body = asObject(parsed);
     // подпись Telegram: в теле (`initData`, запрос без CORS-предпроверки) или в заголовке X-Tg-Init-Data
-    const initData = typeof body?.initData === 'string' ? body.initData : (req.headers.get('X-Tg-Init-Data') ?? '');
+    const initData = typeof body.initData === 'string' ? body.initData : (req.headers.get('X-Tg-Init-Data') ?? '');
     const tgUser = await verifyInitData(initData, BOT_TOKEN, MAX_AGE_SEC);
-    if (!tgUser) return json({ error: 'bad_init_data', message: 'Откройте приложение из Telegram.' }, 401);
-    const user = await linkedUser(sb, tgUser.id);
+    if (!tgUser) {
+      await logSecurityEvent(sb, { kind: 'bad_init_data', fn: 'tg-app', ip: clientIp(req), details: { action: String(body.action ?? '').slice(0, 40), empty: !initData } });
+      return json({ error: 'bad_init_data', message: 'Откройте приложение из Telegram.' }, 401);
+    }
+    // Счётчик запросов — параллельно с поиском аккаунта, без лишнего ожидания
+    const [user, withinLimit] = await Promise.all([linkedUser(sb, tgUser.id), rateLimitOk(sb, `tg-app:${tgUser.id}`, LIMIT_ALL)]);
+    const sendOk = withinLimit && (!SEND_ACTIONS.has(body.action) || await rateLimitOk(sb, `tg-app-send:${tgUser.id}`, LIMIT_SEND));
+    if (!withinLimit || !sendOk) {
+      await logSecurityEvent(sb, { kind: 'rate_limited', fn: 'tg-app', tgId: tgUser.id, userId: user?.id ?? null, ip: clientIp(req), details: { action: String(body.action ?? '').slice(0, 40) } });
+      return json({ error: RATE_LIMITED_TEXT }, 429);
+    }
     if (!user) {
       return json({
         error: 'not_linked',
@@ -210,7 +231,7 @@ Deno.serve(async (req) => {
         return json({ batches: (data ?? []).filter((b: any) => b.generation_params?.source !== 'cluster').slice(0, 8) });
       }
       case 'tree': {
-        if (typeof body.subjectId !== 'string') return json({ error: 'Не выбран предмет' }, 400);
+        if (!isUuid(body.subjectId)) return json({ error: 'Не выбран предмет' }, 400);
         const allowed = await allowedSubjectIds(sb, user);
         if (allowed && !allowed.includes(body.subjectId)) return json({ error: 'Этот предмет вам не назначен' }, 403);
         return json({ chapters: await tree(body.subjectId) });
@@ -235,7 +256,7 @@ Deno.serve(async (req) => {
         }
       }
       case 'resend': {
-        if (typeof body.batchId !== 'string') return json({ error: 'Не выбран набор' }, 400);
+        if (!isUuid(body.batchId)) return json({ error: 'Не выбран набор' }, 400);
         const lang = body.lang === 'ru' || body.lang === 'tg' || body.lang === 'both' ? body.lang : undefined;
         try {
           const r = await resendBatch({ sb, botToken: BOT_TOKEN, chat: tgUser.id, user, batchId: body.batchId, lang });
@@ -262,7 +283,7 @@ Deno.serve(async (req) => {
         return json({ sets: found.slice(0, q ? 30 : 12) });
       }
       case 'check_key': {
-        if (typeof body.batchId !== 'string') return json({ error: 'Не выбран набор' }, 400);
+        if (!isUuid(body.batchId)) return json({ error: 'Не выбран набор' }, 400);
         const r = await batchKeys(user.id, body.batchId);
         if (!r) return json({ error: 'Набор не найден' }, 404);
         const comp = r.tickets[0].comp;
@@ -293,7 +314,8 @@ Deno.serve(async (req) => {
           if (d.comp.test !== comp.test || d.comp.matching !== comp.matching || d.comp.open !== comp.open) return json({ error: 'Некорректный состав бланка' }, 400);
           key = k; ticketNumber = variant; dailyTestId = body.dailyTestId; dailySession = body.sessionId;
           qids = d.items.filter((i: any) => i.variant === variant).sort((a: any, b: any) => a.position - b.position).map((i: any) => i.question_id ?? null);
-        } else if (typeof body.batchId === 'string') {
+        } else if (body.batchId) {
+          if (!isUuid(body.batchId)) return json({ error: 'Не выбран набор' }, 400);
           // Ключ берём из базы, а не от приложения
           const r = await batchKeys(user.id, body.batchId);
           const t = r?.tickets.find((x) => x.number === int(body.ticketNumber));
@@ -301,7 +323,7 @@ Deno.serve(async (req) => {
           key = t.key; batchId = body.batchId; ticketNumber = t.number;
         } else {
           key = cleanKey(body.key, comp);
-          ticketNumber = Number.isInteger(body.ticketNumber) ? body.ticketNumber : null;
+          ticketNumber = Number.isInteger(body.ticketNumber) && body.ticketNumber >= 0 && body.ticketNumber <= 10000 ? body.ticketNumber : null;
         }
         if (!key) return json({ error: 'Некорректный ключ' }, 400);
         const score = scoreAnswers(key, answers);
@@ -473,7 +495,10 @@ Deno.serve(async (req) => {
       }
       case 'check_list': {
         let q = sb.from('omr_checks').select('id, created_at, student, ticket_number, score, max_score, batch_id').eq('user_id', user.id).order('created_at', { ascending: false }).limit(300);
-        if (typeof body.batchId === 'string') q = q.eq('batch_id', body.batchId);
+        if (body.batchId) {
+          if (!isUuid(body.batchId)) return json({ error: 'Не выбран набор' }, 400);
+          q = q.eq('batch_id', body.batchId);
+        }
         const { data, error } = await q;
         if (error) return json({ error: 'Не удалось загрузить результаты' }, 500);
         return json({ checks: data ?? [] });
@@ -577,4 +602,12 @@ Deno.serve(async (req) => {
     await logServerError(sb, 'tg-app', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
+}
+
+Deno.serve(async (req) => {
+  const cors = corsFor(req);
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  const res = await handle(req);
+  for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+  return res;
 });

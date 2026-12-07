@@ -12,6 +12,7 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { logServerError } from '../_shared/serverErrors.ts';
+import { clientIp, logSecurityEvent, timingSafeEqual } from '../_shared/security.ts';
 import * as T from '../_shared/ticketing.ts';
 import { allowedSubjectIds, generateAndSend, limitsFor, linkedUser as linkedUserOf, userMessage } from '../_shared/generate.ts';
 import { LAW_RE } from '../_shared/answerKey.ts';
@@ -1055,7 +1056,9 @@ async function handle(update: any) {
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return new Response('ok');
-  if (req.headers.get('X-Telegram-Bot-Api-Secret-Token') !== WEBHOOK_SECRET) {
+  // Сравнение за постоянное время; незаданный секрет (пустая строка) не пропускает никого
+  if (!timingSafeEqual(req.headers.get('X-Telegram-Bot-Api-Secret-Token'), WEBHOOK_SECRET)) {
+    await logSecurityEvent(sb, { kind: 'bad_webhook_secret', fn: 'telegram-bot', ip: clientIp(req) });
     return new Response('forbidden', { status: 403 });
   }
   const update = await req.json().catch(() => null);

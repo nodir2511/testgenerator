@@ -24,6 +24,10 @@
 // сервисным ключом; ответы и сдача — только через RPC exam_attempt_save / exam_attempt_close (атомарно в базе);
 // запуск создаёт и закрывает сайт через RPC exam_link_create / exam_link_close.
 //
+// Защита: CORS только для сайта (_shared/cors.ts; страница /tg/exam открывается с адреса сайта); лимиты
+// (RPC rate_limit_hit): ученик — 300 запросов в минуту на Telegram-аккаунт (опрос зала ожидания раз в 3 с,
+// сохранение каждого ответа, уход со страницы), преподаватель — 30 в минуту; неверная подпись, неверный JWT
+// и превышение лимита — в security_events.
 // Деплой:  supabase functions deploy tg-exam --no-verify-jwt
 // Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot);
 //          необязательно EXAM_URL (по умолчанию https://testgenerator-3s51.vercel.app/tg/exam).
@@ -38,6 +42,8 @@ import {
   type ExamAnswer, type ExamAnswers, type ExamQuestion,
 } from '../_shared/exam.ts';
 import { verifyInitData, type TgInitUser } from '../_shared/tgInitData.ts';
+import { corsFor } from '../_shared/cors.ts';
+import { clientIp, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -54,14 +60,13 @@ const CODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
 const ID_MAX = 64;
 const OPEN_MAX = 20;
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'content-type, x-tg-init-data, authorization, apikey, x-client-info',
-  // Браузер помнит разрешение 10 минут: сообщение об уходе со страницы уходит одним запросом, без предварительного
-  'Access-Control-Max-Age': '600',
-};
+const STUDENT_LIMIT = { windowSec: 60, max: 300 };
+const TEACHER_LIMIT = { windowSec: 60, max: 30 };
+
+// CORS добавляет обёртка Deno.serve (внизу файла). Браузер помнит разрешение предпроверки 10 минут
+// (Access-Control-Max-Age): сообщение об уходе со страницы уходит одним запросом, без предварительного
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 // ---------------- Данные ----------------
 type Link = {
@@ -536,7 +541,8 @@ async function studentReport(l: Link, a: Attempt | null, body: any, tgUser: TgIn
   if (message.length < 3 || message.length > 1000) {
     return json({ error: 'bad_report', message: 'Опишите ошибку (от 3 до 1000 знаков).' }, 400);
   }
-  const tqId = typeof body.tqId === 'string' ? body.tqId : '';
+  if (!isId(body.tqId)) return json({ error: 'report_no_question', message: 'Этот вопрос отметить нельзя.' }, 404);
+  const tqId: string = body.tqId;
   const { data: tq, error: tqErr } = await sb.from('ticket_questions')
     .select('question_id, question:questions(subject_id)')
     .eq('id', tqId).eq('ticket_id', a.ticket_id).maybeSingle();
@@ -660,8 +666,7 @@ async function teacherAction(action: string, body: any, userId: string): Promise
 const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'copy', 'advance', 'submit', 'review', 'report']);
 const TEACHER_ACTIONS = new Set(['review_send', 'link_send', 'invite_send', 'notify_closed']);
 
-Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+async function handle(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
 
   try {
@@ -676,15 +681,32 @@ Deno.serve(async (req) => {
       // подпись Telegram: в теле (`initData`, запрос без CORS-предпроверки) или в заголовке X-Tg-Init-Data
       const initData = typeof body.initData === 'string' ? body.initData : (req.headers.get('X-Tg-Init-Data') ?? '');
       const tgUser = await verifyInitData(initData, BOT_TOKEN, MAX_AGE_SEC);
-      if (!tgUser) return json({ error: 'bad_init_data', message: 'Откройте билет из Telegram.' }, 401);
+      if (!tgUser) {
+        await logSecurityEvent(sb, { kind: 'bad_init_data', fn: 'tg-exam', ip: clientIp(req), details: { action, empty: !initData } });
+        return json({ error: 'bad_init_data', message: 'Откройте билет из Telegram.' }, 401);
+      }
+      if (!(await rateLimitOk(sb, `tg-exam:${tgUser.id}`, STUDENT_LIMIT))) {
+        await logSecurityEvent(sb, { kind: 'rate_limited', fn: 'tg-exam', tgId: tgUser.id, ip: clientIp(req), details: { action } });
+        return json({ error: 'rate_limited', message: RATE_LIMITED_TEXT }, 429);
+      }
       return await studentAction(action, body, tgUser);
     }
 
     if (TEACHER_ACTIONS.has(action)) {
       const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
-      if (!token) return json({ error: 'Требуется авторизация' }, 401);
+      if (!token) {
+        await logSecurityEvent(sb, { kind: 'bad_jwt', fn: 'tg-exam', ip: clientIp(req), details: { action, reason: 'no_token' } });
+        return json({ error: 'Требуется авторизация' }, 401);
+      }
       const { data: auth, error: authErr } = await sb.auth.getUser(token);
-      if (authErr || !auth?.user) return json({ error: 'Недействительная сессия' }, 401);
+      if (authErr || !auth?.user) {
+        await logSecurityEvent(sb, { kind: 'bad_jwt', fn: 'tg-exam', ip: clientIp(req), details: { action } });
+        return json({ error: 'Недействительная сессия' }, 401);
+      }
+      if (!(await rateLimitOk(sb, `tg-exam-teacher:${auth.user.id}`, TEACHER_LIMIT))) {
+        await logSecurityEvent(sb, { kind: 'rate_limited', fn: 'tg-exam', userId: auth.user.id, ip: clientIp(req), details: { action } });
+        return json({ error: RATE_LIMITED_TEXT }, 429);
+      }
       return await teacherAction(action, body, auth.user.id);
     }
 
@@ -695,4 +717,12 @@ Deno.serve(async (req) => {
     await logServerError(sb, 'tg-exam', '', err);
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
+}
+
+Deno.serve(async (req) => {
+  const cors = corsFor(req, { maxAge: 600 });
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  const res = await handle(req);
+  for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+  return res;
 });

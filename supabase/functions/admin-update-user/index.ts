@@ -7,21 +7,27 @@
 // только свои и тех, кто не администратор. Иначе второй админ мог бы сменить пароль
 // главному и войти под ним.
 // Если пароль задал администратор (не сам человек), при следующем входе его нужно сменить.
+// Свои пароль и email через эту функцию не меняются (только имя): иначе украденная сессия админа без
+// повторного входа меняла бы email (без письма-подтверждения) и пароль и забирала аккаунт насовсем.
+// Свой пароль сайт меняет через supabase.auth.updateUser (правила проекта Auth), свой email — главный админ
+// другому админу или вручную в Supabase. Email, совпадающий с текущим, сменой не считается (форма шлёт его всегда).
 //
-// Деплой: supabase functions deploy admin-update-user
+// Защита: CORS только для сайта (_shared/cors.ts), не больше 60 вызовов за 10 минут от одного админа,
+// неудачные входы, отказ в смене своего пароля/email и превышение лимита — в security_events.
+// Деплой: supabase functions deploy admin-update-user (использует _shared: при его правке — передеплой)
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { logServerError } from '../_shared/serverErrors.ts';
+import { corsFor } from '../_shared/cors.ts';
+import { clientIp, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
+import { asObject, cleanText, declaredTooLarge, isEmail, isUuid } from '../_shared/validate.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 // Клиент только для журнала ошибок (logServerError): основной создаётся внутри запроса
 const logSb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+const LIMIT = { windowSec: 600, max: 60 };
 
 // Понятные сообщения вместо внутренних текстов Supabase
 function updateErrorText(message: string | undefined): string {
@@ -34,13 +40,20 @@ function updateErrorText(message: string | undefined): string {
 }
 
 Deno.serve(async (req) => {
+  const cors = corsFor(req);
+  const json = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: cors });
   }
+  if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
+  if (declaredTooLarge(req, 16 * 1024)) return json({ error: 'Слишком большой запрос' }, 413);
+  const ip = clientIp(req);
 
   try {
-    const callerToken = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
+    const callerToken = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
     if (!callerToken) {
+      await logSecurityEvent(logSb, { kind: 'bad_jwt', fn: 'admin-update-user', ip, details: { reason: 'no_token' } });
       return json({ error: 'Требуется авторизация' }, 401);
     }
 
@@ -48,6 +61,7 @@ Deno.serve(async (req) => {
 
     const { data: callerAuth, error: callerAuthError } = await adminClient.auth.getUser(callerToken);
     if (callerAuthError || !callerAuth?.user) {
+      await logSecurityEvent(logSb, { kind: 'bad_jwt', fn: 'admin-update-user', ip });
       return json({ error: 'Недействительная сессия' }, 401);
     }
 
@@ -58,16 +72,21 @@ Deno.serve(async (req) => {
       .single();
 
     if (callerProfile?.role !== 'admin') {
+      await logSecurityEvent(logSb, { kind: 'not_admin', fn: 'admin-update-user', ip, userId: callerAuth.user.id, details: { role: callerProfile?.role ?? null } });
       return json({ error: 'Только администратор может изменять данные пользователей' }, 403);
     }
+    if (!(await rateLimitOk(adminClient, `admin-update-user:${callerAuth.user.id}`, LIMIT))) {
+      await logSecurityEvent(logSb, { kind: 'rate_limited', fn: 'admin-update-user', ip, userId: callerAuth.user.id });
+      return json({ error: RATE_LIMITED_TEXT }, 429);
+    }
 
-    const body = await req.json();
-    const userId = String(body.userId ?? '');
-    if (!userId) {
+    const body = asObject(await req.json().catch(() => null));
+    const userId = body.userId;
+    if (!isUuid(userId)) {
       return json({ error: 'Не указан пользователь' }, 400);
     }
 
-    const { data: target } = await adminClient.from('profiles').select('role, is_owner').eq('id', userId).maybeSingle();
+    const { data: target } = await adminClient.from('profiles').select('role, is_owner, email').eq('id', userId).maybeSingle();
     if (!target) return json({ error: 'Пользователь не найден' }, 404);
     const self = userId === callerAuth.user.id;
     if (!callerProfile.is_owner && !self && (target.is_owner || target.role === 'admin')) {
@@ -78,26 +97,43 @@ Deno.serve(async (req) => {
     const profileUpdate: Record<string, unknown> = {};
     const changed: string[] = [];
 
-    if (typeof body.email === 'string' && body.email.trim()) {
-      const email = body.email.trim().toLowerCase();
+    const currentEmail = String((self ? callerAuth.user.email : null) ?? target.email ?? '').trim().toLowerCase();
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const wantsEmail = !!email && email !== currentEmail;
+    const wantsPassword = typeof body.password === 'string' && body.password.length > 0;
+    if (self && (wantsEmail || wantsPassword)) {
+      await logSecurityEvent(logSb, {
+        kind: 'self_change_refused', fn: 'admin-update-user', ip, userId: callerAuth.user.id,
+        details: { email: wantsEmail, password: wantsPassword },
+      });
+      return json({
+        error: wantsPassword
+          ? 'Свой пароль через управление пользователями не меняется. Обновите страницу и повторите.'
+          : 'Свой email здесь не меняется: его меняет главный администратор.',
+      }, 403);
+    }
+
+    if (wantsEmail) {
+      if (!isEmail(email)) return json({ error: 'Некорректный email' }, 400);
       authUpdate.email = email;
       authUpdate.email_confirm = true;
       profileUpdate.email = email;
       changed.push('email');
     }
 
-    if (typeof body.password === 'string' && body.password.length > 0) {
+    if (wantsPassword) {
       if (body.password.length < 6) {
         return json({ error: 'Пароль должен быть не менее 6 символов' }, 400);
       }
+      if (body.password.length > 72) return json({ error: 'Пароль слишком длинный (не более 72 символов)' }, 400);
       authUpdate.password = body.password;
       changed.push('password');
       // Пароль, заданный администратором, человек при входе сменит на свой
-      if (!self) profileUpdate.must_change_password = true;
+      profileUpdate.must_change_password = true;
     }
 
     if (typeof body.fullName === 'string') {
-      const fullName = body.fullName.trim().slice(0, 200);
+      const fullName = cleanText(body.fullName, 200);
       authUpdate.user_metadata = { full_name: fullName };
       profileUpdate.full_name = fullName;
       changed.push('full_name');
@@ -144,10 +180,3 @@ Deno.serve(async (req) => {
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });
-
-function json(payload: unknown, status = 200) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
-}

@@ -8,21 +8,24 @@
 // аккаунт, только если эта функция заранее записала приглашение на email (account_invites).
 // Пароль задаёт администратор, поэтому при первом входе человек обязан сменить его на свой.
 //
-// Деплой: supabase functions deploy admin-create-user
+// Защита: CORS только для сайта (_shared/cors.ts), не больше 30 вызовов за 10 минут от одного админа,
+// неудачные входы и превышение лимита — в security_events (_shared/security.ts).
+// Деплой: supabase functions deploy admin-create-user (использует _shared: при его правке — передеплой)
 // Секреты SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY задаются Supabase автоматически.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { logServerError } from '../_shared/serverErrors.ts';
+import { corsFor } from '../_shared/cors.ts';
+import { clientIp, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
+import { asObject, cleanText, declaredTooLarge, isEmail, isUuidList, oneOf } from '../_shared/validate.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 // Клиент только для журнала ошибок (logServerError): основной создаётся внутри запроса
 const logSb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+const ROLES = ['user', 'admin', 'subject_teacher', 'subject_admin', 'game_teacher'] as const;
+const LIMIT = { windowSec: 600, max: 30 };
 
 // Понятные сообщения вместо внутренних текстов Supabase
 function createErrorText(message: string | undefined): string {
@@ -34,13 +37,20 @@ function createErrorText(message: string | undefined): string {
 }
 
 Deno.serve(async (req) => {
+  const cors = corsFor(req);
+  const json = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: cors });
   }
+  if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
+  if (declaredTooLarge(req, 64 * 1024)) return json({ error: 'Слишком большой запрос' }, 413);
+  const ip = clientIp(req);
 
   try {
-    const callerToken = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
+    const callerToken = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
     if (!callerToken) {
+      await logSecurityEvent(logSb, { kind: 'bad_jwt', fn: 'admin-create-user', ip, details: { reason: 'no_token' } });
       return json({ error: 'Требуется авторизация' }, 401);
     }
 
@@ -48,6 +58,7 @@ Deno.serve(async (req) => {
 
     const { data: callerAuth, error: callerAuthError } = await adminClient.auth.getUser(callerToken);
     if (callerAuthError || !callerAuth?.user) {
+      await logSecurityEvent(logSb, { kind: 'bad_jwt', fn: 'admin-create-user', ip });
       return json({ error: 'Недействительная сессия' }, 401);
     }
 
@@ -58,17 +69,22 @@ Deno.serve(async (req) => {
       .single();
 
     if (callerProfile?.role !== 'admin') {
+      await logSecurityEvent(logSb, { kind: 'not_admin', fn: 'admin-create-user', ip, userId: callerAuth.user.id });
       return json({ error: 'Только администратор может создавать учётные записи' }, 403);
     }
+    if (!(await rateLimitOk(adminClient, `admin-create-user:${callerAuth.user.id}`, LIMIT))) {
+      await logSecurityEvent(logSb, { kind: 'rate_limited', fn: 'admin-create-user', ip, userId: callerAuth.user.id });
+      return json({ error: RATE_LIMITED_TEXT }, 429);
+    }
 
-    const body = await req.json();
-    const email = String(body.email ?? '').trim().toLowerCase();
-    const password = String(body.password ?? '');
-    const fullName = String(body.fullName ?? '').trim().slice(0, 200);
-    const ROLES = ['user', 'admin', 'subject_teacher', 'subject_admin', 'game_teacher'];
-    const role = ROLES.includes(body.role) ? String(body.role) : 'user';
+    const body = asObject(await req.json().catch(() => null));
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const fullName = cleanText(body.fullName, 200);
+    const role = oneOf(body.role, ROLES) ? body.role : 'user';
     const bySubject = role === 'subject_teacher' || role === 'subject_admin';
-    const subjectIds: string[] = Array.isArray(body.subjectIds) ? body.subjectIds.filter((x: unknown) => typeof x === 'string') : [];
+    if (body.subjectIds !== undefined && !isUuidList(body.subjectIds, 100, true)) return json({ error: 'Некорректный список предметов' }, 400);
+    const subjectIds: string[] = bySubject ? [...new Set(body.subjectIds as string[] ?? [])] : [];
     // Любая роль, кроме обычного преподавателя, — только у главного администратора
     if (role !== 'user' && !callerProfile.is_owner) {
       return json({ error: 'Эту роль назначает только главный администратор' }, 403);
@@ -78,6 +94,8 @@ Deno.serve(async (req) => {
     if (!email || !password || password.length < 6) {
       return json({ error: 'Укажите email и пароль (не менее 6 символов)' }, 400);
     }
+    if (!isEmail(email)) return json({ error: 'Некорректный email' }, 400);
+    if (password.length > 72) return json({ error: 'Пароль слишком длинный (не более 72 символов)' }, 400);
 
     // Приглашение на 10 минут: без него база не даст создать аккаунт
     const { error: inviteError } = await adminClient
@@ -131,10 +149,3 @@ Deno.serve(async (req) => {
     return json({ error: 'Внутренняя ошибка. Попробуйте ещё раз.' }, 500);
   }
 });
-
-function json(payload: unknown, status = 200) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-  });
-}

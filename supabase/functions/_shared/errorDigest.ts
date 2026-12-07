@@ -166,6 +166,36 @@ export function digestText(
   return lines;
 }
 
+/** Строка сводки security_events_summary (supabase/sql/security_round7.sql) */
+export interface SecurityRow { kind: string; events: number; users: number; tg_users: number; ips: number; last_at: string }
+
+const SECURITY_KINDS: Record<string, string> = {
+  bad_jwt: 'неверный или просроченный вход (JWT)',
+  not_admin: 'вход в админ-функцию без прав админа',
+  bad_init_data: 'неверная подпись Telegram',
+  bad_webhook_secret: 'неверный секрет вебхука бота',
+  bad_cron_secret: 'неверный секрет pg_cron',
+  rate_limited: 'превышен лимит запросов',
+  self_change_refused: 'попытка сменить свой пароль или email через админку',
+};
+
+/**
+ * Блок «Безопасность за сутки» для сводки главному админу (HTML для Telegram); нет событий — пустой список.
+ * Вид события, пришедший из базы, экранируется: в журнал его пишут функции, но текст не доверенный.
+ */
+export function securityLines(rows: SecurityRow[]): string[] {
+  const total = rows.reduce((s, r) => s + Number(r.events || 0), 0);
+  if (!total) return [];
+  const lines = [`<b>Безопасность за сутки</b>: ${total} ${plural(total, 'событие', 'события', 'событий')}`];
+  for (const r of rows) {
+    const parts = [`адресов: ${Number(r.ips) || 0}`];
+    if (Number(r.users)) parts.push(`аккаунтов: ${Number(r.users)}`);
+    if (Number(r.tg_users)) parts.push(`Telegram: ${Number(r.tg_users)}`);
+    lines.push(`×${Number(r.events)} · ${esc(SECURITY_KINDS[r.kind] ?? r.kind)} · ${parts.join(', ')}`);
+  }
+  return lines;
+}
+
 /** Делит строки на сообщения не длиннее limit (в Telegram предел 4096 знаков) */
 export function chunkLines(lines: string[], limit = 3800): string[] {
   const out: string[] = [];
