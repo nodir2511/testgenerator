@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
-import { assertRowsChanged } from '../lib/errors';
+import { assertRowsChanged, passwordErrorText } from '../lib/errors';
+import { passwordChecks, passwordOk } from '../lib/passwordRules';
 import { Profile, UserRole, AuditLog, ROLE_LABELS } from '../types/database';
 import { useAuth } from '../hooks/useAuth';
 import { Users, ShieldCheck, UserCheck, Activity, Loader2, UserPlus, Pencil, Trash2, BookMarked } from 'lucide-react';
@@ -126,12 +127,21 @@ export const UserManagementView: React.FC = () => {
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) throw new Error('Сессия не найдена, войдите заново');
 
+      // Свой пароль — обычной сменой пароля аккаунта (правила Supabase Auth), а не через admin-update-user:
+      // функция свои пароль и email не меняет. Email в своей строке только для чтения.
+      const self = userId === currentUser?.id;
+      if (self && editPassword) {
+        if (!passwordOk(editPassword)) throw new Error(`Пароль не подходит: ${passwordChecks(editPassword).filter((c) => !c.ok).map((c) => c.label.toLowerCase()).join(', ')}`);
+        const { error: pwErr } = await supabase.auth.updateUser({ password: editPassword });
+        if (pwErr) throw new Error(passwordErrorText(pwErr));
+      }
+
       const { data, error } = await supabase.functions.invoke('admin-update-user', {
         body: {
           userId,
           email: editEmail.trim(),
           fullName: editFullName.trim(),
-          ...(editPassword ? { password: editPassword } : {}),
+          ...(editPassword && !self ? { password: editPassword } : {}),
         },
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -492,7 +502,9 @@ export const UserManagementView: React.FC = () => {
                       placeholder="Email"
                       value={editEmail}
                       onChange={(e) => setEditEmail(e.target.value)}
-                      className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      readOnly={p.id === currentUser?.id}
+                      title={p.id === currentUser?.id ? 'Свой email здесь не меняется' : undefined}
+                      className={`px-3 py-2 border border-slate-300 rounded-lg text-sm${p.id === currentUser?.id ? ' bg-slate-50 text-slate-500' : ''}`}
                     />
                     <input
                       type="password"

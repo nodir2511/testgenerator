@@ -9,11 +9,15 @@
 // Получатели — главные админы (profiles.is_owner и role = 'admin') с привязанным Telegram.
 // Деплой:  supabase functions deploy error-digest --no-verify-jwt
 // Секреты: TELEGRAM_BOT_TOKEN (SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY задаёт сам Supabase).
-// Необязательно: ERROR_DIGEST_SECRET — если задан, вызов принимается только с заголовком x-cron-secret
-// с тем же значением (его же нужно добавить в задание pg_cron).
+// Обязательно: ERROR_DIGEST_SECRET — вызов принимается только с заголовком x-cron-secret с тем же значением
+// (задание pg_cron берёт его из Vault, запись error_digest_secret; см. supabase/sql/security_round7.sql).
+// Секрет не задан — функция отказывает всем (403).
+// В суточную сводку добавляется блок «Безопасность за сутки» (security_events, RPC security_events_summary);
+// там же раз в сутки — уборка журнала безопасности и счётчиков лимитов (RPC security_cleanup).
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { chunkLines, digestText, duePeriods, summarize, type DuePeriod, type ErrorRow } from '../_shared/errorDigest.ts';
+import { chunkLines, digestText, duePeriods, securityLines, summarize, type DuePeriod, type ErrorRow, type SecurityRow } from '../_shared/errorDigest.ts';
+import { clientIp, cronAuthorized, logSecurityEvent } from '../_shared/security.ts';
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
 const API = `https://api.telegram.org/bot${Deno.env.get('TELEGRAM_BOT_TOKEN')!}`;
@@ -63,8 +67,23 @@ async function ownerChats(): Promise<number[]> {
   return (links ?? []).map((l: any) => l.chat_id as number);
 }
 
+/** Блок «Безопасность за сутки» (пусто, если событий нет или журнал не прочитался) */
+async function loadSecurity(): Promise<string[]> {
+  const { data, error } = await sb.rpc('security_events_summary', { p_hours: 24 });
+  if (error) { console.warn('security_events_summary failed', error.message); return []; }
+  return securityLines((data ?? []) as SecurityRow[]);
+}
+
 Deno.serve(async (req) => {
-  if (CRON_SECRET && req.headers.get('x-cron-secret') !== CRON_SECRET) return new Response('forbidden', { status: 403 });
+  if (!cronAuthorized(req.headers.get('x-cron-secret'), CRON_SECRET)) {
+    if (!CRON_SECRET) console.error('ERROR_DIGEST_SECRET is not set');
+    await logSecurityEvent(sb, { kind: 'bad_cron_secret', fn: 'error-digest', ip: clientIp(req) });
+    return new Response('forbidden', { status: 403 });
+  }
+
+  // Уборка журнала безопасности и счётчиков лимитов; сбой не мешает сводке
+  const { error: cleanErr } = await sb.rpc('security_cleanup');
+  if (cleanErr) console.warn('security_cleanup failed', cleanErr.message);
 
   const now = new Date();
   let chats: number[] | null = null;
@@ -95,13 +114,16 @@ Deno.serve(async (req) => {
     const summary = summarize(rows);
     await sb.from('error_digest_runs').update({ total: summary.total }).eq('key', p.key);
 
-    // Суточная сводка без ошибок не нужна
-    if (p.period === 'day' && !summary.total) { done.push({ key: p.key, total: 0, skipped: 'ошибок не было' }); continue; }
+    // События безопасности за последние сутки — только в суточной сводке
+    const security = p.period === 'day' ? await loadSecurity() : [];
+
+    // Суточная сводка без ошибок и без событий безопасности не нужна
+    if (p.period === 'day' && !summary.total && !security.length) { done.push({ key: p.key, total: 0, skipped: 'ошибок не было' }); continue; }
 
     const note = p.from.getTime() < now.getTime() - KEEP_MS
       ? 'Журнал хранит ошибки 400 дней: более ранние в подсчёт не вошли.'
       : undefined;
-    const messages = chunkLines(digestText(p.period, p, summary, { note }));
+    const messages = chunkLines([...digestText(p.period, p, summary, { note }), ...(security.length ? ['', ...security] : [])]);
 
     let sent = 0, failed = 0;
     for (const chat of chats) {

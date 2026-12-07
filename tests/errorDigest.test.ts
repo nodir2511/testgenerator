@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { chunkLines, digestText, duePeriods, summarize } from '../supabase/functions/_shared/errorDigest';
+import { chunkLines, digestText, duePeriods, securityLines, summarize } from '../supabase/functions/_shared/errorDigest';
 
 const iso = (d: Date) => d.toISOString();
 const keys = (now: string) => duePeriods(new Date(now)).map((p) => p.key);
@@ -166,5 +166,23 @@ describe('сводка ошибок сайта: деление на сообще
     expect(chunks.every((c) => c.length <= 100)).toBe(true);
     expect(chunkLines(['x'.repeat(500)], 100)[0].length).toBe(100);
     expect(chunkLines(['a', 'b'])).toEqual(['a\nb']);
+  });
+});
+
+describe('события безопасности в суточной сводке', () => {
+  it('нет событий — блока нет', () => {
+    expect(securityLines([])).toEqual([]);
+  });
+  it('виды по-русски, счётчики, неизвестный вид экранируется', () => {
+    const lines = securityLines([
+      { kind: 'bad_init_data', events: 12, users: 0, tg_users: 3, ips: 4, last_at: '2026-12-07T10:00:00Z' },
+      { kind: 'not_admin', events: 1, users: 1, tg_users: 0, ips: 1, last_at: '2026-12-07T11:00:00Z' },
+      { kind: '<b>x</b>', events: 2, users: 0, tg_users: 0, ips: 0, last_at: '2026-12-07T11:00:00Z' },
+    ]);
+    expect(lines[0]).toBe('<b>Безопасность за сутки</b>: 15 событий');
+    expect(lines).toContain('×12 · неверная подпись Telegram · адресов: 4, Telegram: 3');
+    expect(lines).toContain('×1 · вход в админ-функцию без прав админа · адресов: 1, аккаунтов: 1');
+    expect(lines.join('\n')).toContain('&lt;b&gt;x&lt;/b&gt;');
+    expect(lines.join('\n')).not.toContain('<b>x</b>');
   });
 });

@@ -25,7 +25,8 @@ commit;
 create extension if not exists pg_cron with schema pg_catalog;
 create extension if not exists pg_net with schema extensions;
 
--- Если у функции задан секрет ERROR_DIGEST_SECRET, добавьте в headers "x-cron-secret": "<значение>"
+-- Заголовок x-cron-secret — из Vault (error_digest_secret), значение = секрет функции ERROR_DIGEST_SECRET.
+-- Без него функция отвечает 403. Настройка — в шапке security_round7.sql.
 select cron.unschedule('error-digest') where exists (select 1 from cron.job where jobname = 'error-digest');
 select cron.schedule(
   'error-digest',
@@ -33,7 +34,10 @@ select cron.schedule(
   $$
   select net.http_post(
     url := 'https://ovxrgkyexuudgtqglegk.supabase.co/functions/v1/error-digest',
-    headers := '{"Content-Type": "application/json"}'::jsonb,
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-cron-secret', coalesce((select decrypted_secret from vault.decrypted_secrets where name = 'error_digest_secret'), '')
+    ),
     body := '{}'::jsonb
   );
   $$

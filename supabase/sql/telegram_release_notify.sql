@@ -73,6 +73,8 @@ commit;
 create extension if not exists pg_cron with schema pg_catalog;
 create extension if not exists pg_net with schema extensions;
 
+-- Заголовок x-cron-secret — из Vault (release_notify_secret), значение = секрет функции RELEASE_NOTIFY_SECRET.
+-- Без него функция отвечает 403. Настройка — в шапке security_round7.sql.
 select cron.unschedule('release-notify') where exists (select 1 from cron.job where jobname = 'release-notify');
 select cron.schedule(
   'release-notify',
@@ -80,7 +82,10 @@ select cron.schedule(
   $$
   select net.http_post(
     url := 'https://ovxrgkyexuudgtqglegk.supabase.co/functions/v1/release-notify',
-    headers := '{"Content-Type": "application/json"}'::jsonb,
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-cron-secret', coalesce((select decrypted_secret from vault.decrypted_secrets where name = 'release_notify_secret'), '')
+    ),
     body := '{}'::jsonb
   )
   where exists (select 1 from public.site_releases where notified_at is null);
