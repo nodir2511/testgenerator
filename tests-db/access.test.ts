@@ -723,6 +723,108 @@ describe('билеты классу', () => {
     expect(res.afterFinish).toBeNull();
   });
 
+  it('защита от списывания при старте: «только с телефона» и «после начала не пускать» — галочки; вход опоздавших автор меняет и во время сессии', async () => {
+    const res = await withLobby(async (q, c) => {
+      const started = (await q('select * from public.exam_session_start($1, $2, false, false, true, true)', [c.code, 20]))[0];
+      const opened = (await q('select * from public.exam_link_set_late($1, false)', [c.code]))[0];
+      await switchUser(q, s.users.subjTeacher);
+      const foreign = await rejected(q, 'select public.exam_link_set_late($1, true)', [c.code]);
+      await switchUser(q, s.users.teacher);
+      await q('select public.exam_link_close($1)', [c.code]);
+      const closed = await rejected(q, 'select public.exam_link_set_late($1, true)', [c.code]);
+      return { phoneOnly: started.phone_only as boolean, noLate: started.no_late as boolean, opened: opened.no_late as boolean, foreign, closed };
+    });
+    const plain = await withLobby(async (q, c) => (await start(q, c.code, 20))[0]);
+    expect(res.phoneOnly).toBe(true);
+    expect(res.noLate).toBe(true);
+    expect(res.opened).toBe(false);
+    expect(res.foreign).toMatch(/только автор запуска/);
+    expect(res.closed).toMatch(/Запуск закрыт/);
+    expect([plain.phone_only, plain.no_late]).toEqual([false, false]);
+  });
+
+  it('одно устройство: билет привязывается к первому, второе получает отказ и считается; автор снимает привязку', async () => {
+    const res = await withLobby(async (q, c) => {
+      const A = 'a'.repeat(32), B = 'b'.repeat(32);
+      const denied = await rejected(q, 'select public.exam_attempt_device($1, $2, true)', [c.attempt, A]);
+      await q('reset role');
+      const dev = async (d: string | null, count = false) => (await q('select public.exam_attempt_device($1, $2, $3) as ok', [c.attempt, d, count]))[0].ok as boolean;
+      const row = async () => (await q('select device_id, device_conflicts from public.exam_attempts where id = $1', [c.attempt]))[0];
+      const short = await dev('abc');
+      const empty = await dev(null);
+      const first = await dev(A);
+      const same = await dev(A);
+      const otherQuiet = await dev(B); // запрос сохранения с чужого устройства: отказ без счёта
+      const otherOpen = await dev(B, true);
+      const bound = await row();
+      await switchUser(q, s.users.subjTeacher);
+      const foreign = await rejected(q, 'select public.exam_attempt_device_reset($1)', [c.attempt]);
+      await switchUser(q, s.users.teacher);
+      await q('select public.exam_attempt_device_reset($1)', [c.attempt]);
+      await q('reset role');
+      const afterReset = await row();
+      const second = await dev(B);
+      const firstNow = await dev(A);
+      return { denied, short, empty, first, same, otherQuiet, otherOpen, bound, foreign, afterReset, second, firstNow };
+    });
+    expect(res.denied).toMatch(/permission denied/);
+    expect([res.short, res.empty]).toEqual([false, false]);
+    expect([res.first, res.same]).toEqual([true, true]);
+    expect([res.otherQuiet, res.otherOpen]).toEqual([false, false]);
+    expect(res.bound).toEqual({ device_id: 'a'.repeat(32), device_conflicts: 1 });
+    expect(res.foreign).toMatch(/только автор запуска/);
+    expect(res.afterReset.device_id).toBeNull();
+    expect([res.second, res.firstNow]).toEqual([true, false]);
+  });
+
+  it('сигнал связи: долгий разрыв между сигналами — «не на связи»; записанный уход со страницы разрывом не считается', async () => {
+    const res = await withLobby(async (q, c) => {
+      const denied = await rejected(q, 'select public.exam_attempt_ping($1, 45000)', [c.attempt]);
+      await q('reset role');
+      const ping = () => q('select public.exam_attempt_ping($1, 45000)', [c.attempt]);
+      const row = async () => {
+        const x = (await q('select offline_count, offline_ms, last_seen_at is not null as seen from public.exam_attempts where id = $1', [c.attempt]))[0];
+        return { count: x.offline_count as number, ms: Number(x.offline_ms), seen: x.seen as boolean };
+      };
+      // now() внутри транзакции стоит на месте: «прошло N секунд» задаём сдвигом last_seen_at назад
+      const seenAgo = (sec: number) => q('update public.exam_attempts set last_seen_at = now() - make_interval(secs => $2) where id = $1', [c.attempt, sec]);
+      await ping();
+      const beforeStart = await row(); // сессия не начата — сигнал не пишется
+      await q("update public.exam_links set session_start_at = now() - interval '10 minutes', duration_min = 30 where code = $1", [c.code]);
+      await ping();
+      const firstPing = await row(); // первый сигнал — только точка отсчёта
+      await seenAgo(20);
+      await ping();
+      const shortGap = await row();
+      await seenAgo(120);
+      await ping();
+      const longGap = await row();
+      // ученик уходил на 100 секунд, и это записано: из разрыва в 120 с необъяснёнными остаются 20 — меньше порога
+      await seenAgo(120);
+      await q('update public.exam_attempts set away_ms = away_ms + 100000 where id = $1', [c.attempt]);
+      await ping();
+      const awayCovered = await row();
+      // ученик не на странице прямо сейчас (уход идёт 90 с): разрыв объяснён
+      await seenAgo(100);
+      await q("update public.exam_attempts set away_since = now() - interval '90 seconds' where id = $1", [c.attempt]);
+      await ping();
+      const awayNow = await row();
+      await q('select public.exam_attempt_close($1)', [c.attempt]);
+      await seenAgo(300);
+      await ping();
+      const afterFinish = await row();
+      return { denied, beforeStart, firstPing, shortGap, longGap, awayCovered, awayNow, afterFinish };
+    });
+    expect(res.denied).toMatch(/permission denied/);
+    expect(res.beforeStart).toEqual({ count: 0, ms: 0, seen: false });
+    expect(res.firstPing).toEqual({ count: 0, ms: 0, seen: true });
+    expect(res.shortGap).toEqual({ count: 0, ms: 0, seen: true });
+    expect(res.longGap).toEqual({ count: 1, ms: 120_000, seen: true });
+    expect(res.awayCovered).toEqual({ count: 1, ms: 120_000, seen: true });
+    expect(res.awayNow).toEqual({ count: 1, ms: 120_000, seen: true });
+    expect(res.afterFinish).toEqual({ count: 1, ms: 120_000, seen: true });
+  });
+
   it('exam_session_start: 4 и 46 минут, пустой зал, закрытый запуск, чужой преподаватель, несуществующий код — отказ', async () => {
     const res = await withLobby(async (q, c) => {
       const short = await rejected(q, 'select public.exam_session_start($1, 4)', [c.code]);

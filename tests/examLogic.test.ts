@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   formatRemaining, remainingMs, countAnswered, isAnswered, pickText, normalizeOpen, matchingAnswer, reviewMistakes, nameOk, sortByOrder, lobbyView, waitText, minutesLeft,
-  lobbyWaitText, lobbyMinutesText, saveOutcome, SAVE_WAIT_RETRY_MS, SAVE_WAIT_MAX_TRIES, saveStatus, openDigits, openCellsFor, OPEN_CELLS } from '../src/exam/examLogic';
+  lobbyWaitText, lobbyMinutesText, saveOutcome, SAVE_WAIT_RETRY_MS, SAVE_WAIT_MAX_TRIES, saveStatus, openDigits, openKeyPress, OPEN_KEYS, openCellsFor, OPEN_CELLS } from '../src/exam/examLogic';
 import { openBoxesFor } from '../src/lib/docxExport';
 
 describe('saveOutcome: что делать по ответу save', () => {
@@ -246,9 +246,36 @@ describe('openCellsFor', () => {
     const html = (answer: string | undefined, openCells?: number) => renderToStaticMarkup(React.createElement(ExamQuestion, {
       snap: { id: 'q', type: 'open', content: 'Условие' }, n: 1, lang: 'ru', prevPassageId: null, answer, saveState: 'none', onAnswer: () => {}, openCells,
     }));
-    const values = (s: string) => [...s.matchAll(/class="open-cell"[^>]*value="(\d?)"/g)].map((m) => m[1]);
+    const values = (s: string) => [...s.matchAll(/class="open-cell(?: cur)?"[^>]*>(\d?)<\/div>/g)].map((m) => m[1]);
     expect(values(html(undefined))).toHaveLength(4);
+    // Полей ввода нет: системная клавиатура телефона (с её подсказками и буфером обмена) не открывается.
+    expect(html(undefined)).not.toMatch(/<input|<textarea|contenteditable/i);
+    expect([...html(undefined).matchAll(/class="open-key(?: aux)?"/g)]).toHaveLength(12);
     expect(values(html('13579', openCellsFor('Таджикский язык')))).toEqual(['1', '3', '5', '7', '9']);
     expect(values(html('13579', openCellsFor('Физика')))).toEqual(['1', '3', '5', '7']);
+  });
+});
+
+describe('своя цифровая клавиатура открытого ответа (системная клавиатура телефона не открывается)', () => {
+  it('цифра дописывается в первую свободную клетку', () => {
+    expect(openKeyPress('', '7', 4)).toBe('7');
+    expect(openKeyPress('12', '0', 4)).toBe('120');
+  });
+  it('когда все клетки заняты, лишняя цифра не принимается', () => {
+    expect(openKeyPress('1234', '5', 4)).toBe('1234');
+    expect(openKeyPress('1234', '5', 5)).toBe('12345');
+  });
+  it('«стереть» убирает последнюю цифру, «очистить» — все', () => {
+    expect(openKeyPress('123', 'back', 4)).toBe('12');
+    expect(openKeyPress('', 'back', 4)).toBe('');
+    expect(openKeyPress('123', 'clear', 4)).toBe('');
+  });
+  it('посторонняя клавиша ответ не меняет', () => {
+    expect(openKeyPress('12', 'a', 4)).toBe('12');
+    expect(openKeyPress('12', '12', 4)).toBe('12');
+    expect(openKeyPress('12', ' ', 4)).toBe('12');
+  });
+  it('на клавиатуре десять цифр, «стереть» и «очистить» — как на телефоне: 1–9, затем нижний ряд', () => {
+    expect(OPEN_KEYS).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'back']);
   });
 });

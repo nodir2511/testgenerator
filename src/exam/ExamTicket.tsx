@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExamApiError, apiAdvance, apiCopy, apiFocus, apiOpen, apiSave, apiSubmit, getServerOffset, tgApp, type AwayRules } from './api';
+import { ExamApiError, apiAdvance, apiCopy, apiFocus, apiOpen, apiPing, apiSave, apiSubmit, getServerOffset, tgApp, type AwayRules } from './api';
+import { EXAM_PING_MS } from '../../supabase/functions/_shared/exam';
 import { COPY_EVENTS, createCopyGuard, isEditable } from './copyGuard';
 import { watermarkImage, watermarkText } from './watermark';
 import { applyFocusSignal, createAwayReporter, isAway, NO_FOCUS_FLAGS, type FocusSignal } from './awayReporter';
+import { createKeepAwake, type WakeLockApi } from './keepAwake';
 import { examErrorText, examTexts } from './i18n';
 import { ExamQuestion } from './ExamQuestion';
 import { isAnswered as isAnsweredQ, openCellsFor, saveOutcome, saveStatus, SAVE_WAIT_MAX_TRIES, SAVE_WAIT_RETRY_MS } from './examLogic';
@@ -11,7 +13,7 @@ import { noBackStartPos, countAnswered, firstUnansweredPos, formatRemaining, nav
 const RETRY_MS = 4000;
 
 /** Экран билета: все вопросы подряд, сверху таймер, счётчик и «Сдать». Каждый ответ сразу уходит на сервер. */
-export function ExamTicket({ code, lang, subject, deadline, questions, initialAnswers, away, noBack = false, startPos = 0, studentName, onFinished, onAwayClosed }: {
+export function ExamTicket({ code, lang, subject, deadline, questions: initialQuestions, initialAnswers, away, noBack = false, startPos = 0, studentName, onFinished, onAwayClosed }: {
   code: string; lang: Lang; subject: string; deadline: string; questions: ExamQ[]; initialAnswers: Answers;
   /** Правило о выходах: включено ли и сколько уже израсходовано (нет — старый сервер, правила нет) */
   away?: AwayRules;
@@ -26,6 +28,9 @@ export function ExamTicket({ code, lang, subject, deadline, questions, initialAn
   const t = examTexts(lang); // весь интерфейс билета и предупреждения — на языке, который выбрал ученик
   const tRef = useRef(t);
   tRef.current = t;
+  // «Без возврата»: сервер присылает только текущий вопрос (у остальных snapshot.hidden), следующий приходит в ответе
+  // на «Далее» — поэтому список вопросов живёт в состоянии и дополняется по ходу билета
+  const [questions, setQuestions] = useState<ExamQ[]>(initialQuestions);
   const [answers, setAnswers] = useState<Answers>(initialAnswers);
   const [unsaved, setUnsaved] = useState<Set<string>>(new Set());
   const [failed, setFailed] = useState<Set<string>>(new Set()); // последняя отправка не удалась (красное)
@@ -195,6 +200,31 @@ export function ExamTicket({ code, lang, subject, deadline, questions, initialAn
     };
   }, []);
 
+  // Сигнал связи: раз в 15 с и сразу после возвращения на страницу. Сервер считает разрывы между сигналами:
+  // долгий разрыв без записанного ухода — «не на связи» (нет интернета или страницу закрыли); ошибки не важны
+  useEffect(() => {
+    const ping = () => { if (!doneRef.current && document.visibilityState === 'visible') void apiPing(code).catch(() => undefined); };
+    ping();
+    const t = setInterval(ping, EXAM_PING_MS);
+    document.addEventListener('visibilitychange', ping);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', ping); };
+  }, [code]);
+
+  // Экран не гаснет, пока идёт билет: иначе погасший экран засчитался бы как уход. Телефон снимает удержание сам, когда
+  // страницу сворачивают, — после возвращения и при нажатии берём его заново. Где такой возможности нет, ничего не меняется
+  useEffect(() => {
+    const keep = createKeepAwake((navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock, () => document.visibilityState === 'visible');
+    const refresh = () => keep.refresh();
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pointerdown', refresh, true);
+    return () => {
+      keep.stop();
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('pointerdown', refresh, true);
+    };
+  }, []);
+
   // Уход со страницы (свернули Telegram, другое окно или приложение поверх): сообщаем серверу, преподаватель видит это в таблице
   const [awayCount, setAwayCount] = useState(0);
   const [awayInfo, setAwayInfo] = useState<AwayRules | undefined>(away); // счётчики правила — с сервера
@@ -289,8 +319,26 @@ export function ExamTicket({ code, lang, subject, deadline, questions, initialAn
       if (unsavedRef.current.has(cur.tqId)) { setNotice(tRef.current.noBackUnsaved); return; }
     }
     if (!isAnsweredQ(cur.snapshot.type, answersRef.current[cur.tqId]) && !skipWarn) { setSkipWarn(true); return; }
-    void apiAdvance(code, nav[nextPos]).catch(() => undefined);
-    setPos(nextPos);
+    // Следующего вопроса на телефоне ещё нет: его отдаёт сервер вместе с новым номером
+    if (await loadQuestion(nav[nextPos])) setPos(nextPos);
+  };
+
+  // «Без возврата»: получить с сервера вопрос с номером index (и сообщить, что ученик до него дошёл)
+  const loading = useRef(false);
+  const loadQuestion = async (index: number): Promise<boolean> => {
+    if (loading.current) return false;
+    loading.current = true;
+    try {
+      const r = await apiAdvance(code, index);
+      const got = r.question;
+      if (!got || r.index === undefined) { setNotice(tRef.current.noBackNextFailed); return false; }
+      setQuestions((prev) => prev.map((x, i) => (i === r.index ? got : x)));
+      setNotice('');
+      return r.index === index;
+    } catch (e) {
+      setNotice(e instanceof ExamApiError && !e.retryable ? examErrorText(e, lang) : tRef.current.noBackNextFailed);
+      return false;
+    } finally { loading.current = false; }
   };
 
   const qi = nav[pos];
@@ -335,7 +383,12 @@ export function ExamTicket({ code, lang, subject, deadline, questions, initialAn
       {copyCount > 0 && <div className="exam-card lost" role="status">{t.copyBlocked(copyCount)}</div>}
       {noBack && <div className={`exam-card exam-rule${skipWarn ? ' lost' : ''}`} role="status">{skipWarn ? t.noBackSkip : t.noBackRule}</div>}
 
-      {q && (
+      {q && q.snapshot?.hidden === true ? (
+        <div className="exam-card lost" role="status">
+          <div>{t.questionMissing}</div>
+          <button type="button" className="exam-btn small" style={{ marginTop: 10 }} onClick={() => void loadQuestion(qi)}>{t.loadQuestion}</button>
+        </div>
+      ) : q && (
         <ExamQuestion
           key={q.tqId} snap={q.snapshot} n={pos + 1} lang={lang} prevPassageId={null}
           answer={answers[q.tqId]} saveState={saveStatus(q.tqId, unsaved, failed, saved)} onAnswer={(a, d) => onAnswer(q.tqId, a, d)}

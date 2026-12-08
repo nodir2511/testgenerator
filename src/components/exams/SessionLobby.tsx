@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Play } from 'lucide-react';
 import { EXAM_LINKS_KEY, examAttemptsKey, examTicketNumbersKey, fetchAttempts, fetchExamTicketNumbers, setAttemptVariant, startSession, type ExamLinkRow } from '../../lib/examLinks';
-import { AWAY_STRICT_HINT, NO_BACK_HINT, NO_BACK_LABEL, awayStrictLabel, canStartSession, langName, startedMinutesNotice } from '../../lib/examView';
+import { AWAY_STRICT_HINT, NO_BACK_HINT, NO_BACK_LABEL, NO_LATE_HINT, NO_LATE_LABEL, PHONE_ONLY_HINT, PHONE_ONLY_LABEL, awayStrictLabel, canStartSession, langName, startedMinutesNotice } from '../../lib/examView';
 import { AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, EXAM_MAX_MINUTES, EXAM_MIN_MINUTES, EXAM_POLL_MS } from '../../../supabase/functions/_shared/exam';
 import { confirmAction } from '../../lib/confirm';
 import { notifyError, notifyInfo } from '../../lib/errors';
@@ -20,6 +20,8 @@ export const SessionLobby: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   const [minutes, setMinutes] = useState(DEFAULT_MINUTES);
   const [awayStrict, setAwayStrict] = useState(true); // правило о выходах включено, пока преподаватель его не снял
   const [noBack, setNoBack] = useState(false); // без возврата к вопросам — по выбору преподавателя
+  const [phoneOnly, setPhoneOnly] = useState(false); // только с телефона — по выбору преподавателя
+  const [noLate, setNoLate] = useState(false); // после начала не пускать — по выбору преподавателя
 
   const { data, isLoading } = useQuery({
     queryKey: examAttemptsKey(link.code),
@@ -45,7 +47,7 @@ export const SessionLobby: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   });
 
   const start = useMutation({
-    mutationFn: () => startSession(link.code, minutes, awayStrict, noBack),
+    mutationFn: () => startSession(link.code, minutes, { awayStrict, noBack, phoneOnly, noLate }),
     onSuccess: (started) => {
       // Сессию уже запустили раньше (другая вкладка, двойное нажатие) — время прежнее
       const notice = startedMinutesNotice(minutes, started?.duration_min);
@@ -64,7 +66,7 @@ export const SessionLobby: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
     try {
       if (!(await confirmAction({
         title: `Начать для ${attempts.length} ${studentsWord(attempts.length)}?`,
-        message: `Время: ${minutes} минут. ${awayStrict ? `Билет ученика закроется после ${AWAY_LIMIT_COUNT} выходов или ${AWAY_LIMIT_MS / 1000} секунд вне страницы. ` : 'Выходы со страницы только записываются. '}${noBack ? 'Вернуться к прошлому вопросу ученик не сможет. ' : ''}Через несколько секунд у учеников пойдёт отсчёт 3-2-1. Начать?`,
+        message: `Время: ${minutes} минут. ${awayStrict ? `Билет ученика закроется после ${AWAY_LIMIT_COUNT} выходов или ${AWAY_LIMIT_MS / 1000} секунд вне страницы. ` : 'Выходы со страницы только записываются. '}${noBack ? 'Вернуться к прошлому вопросу ученик не сможет. ' : ''}${phoneOnly ? 'Билет откроется только на телефоне. ' : ''}${noLate ? 'Кто не вошёл до начала, в билет не попадёт. ' : ''}Через несколько секунд у учеников пойдёт отсчёт 3-2-1. Начать?`,
         confirmLabel: 'Начать',
         cancelLabel: 'Отмена',
       }))) return;
@@ -77,7 +79,7 @@ export const SessionLobby: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   return (
     <div className="space-y-3">
       <InviteStudents code={link.code} />
-      <p className="text-sm text-slate-600">Пришло: <span className="font-semibold text-slate-900">{attempts.length}</span>. Список обновляется сам; опоздавшие смогут зайти и после начала.</p>
+      <p className="text-sm text-slate-600">Пришло: <span className="font-semibold text-slate-900">{attempts.length}</span>. Список обновляется сам; {noLate ? 'после начала вход будет закрыт.' : 'опоздавшие смогут зайти и после начала.'}</p>
 
       {isLoading ? (
         <div className="flex items-center text-sm text-slate-500 py-4"><Loader2 className="w-4 h-4 mr-2 animate-spin" />Загружаю…</div>
@@ -134,6 +136,14 @@ export const SessionLobby: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
         <label className="flex items-center gap-2 text-sm text-slate-700 min-h-[40px]" title={NO_BACK_HINT}>
           <input type="checkbox" className="w-4 h-4 accent-indigo-600" checked={noBack} onChange={(e) => setNoBack(e.target.checked)} />
           {NO_BACK_LABEL}
+        </label>
+        <label className="flex items-center gap-2 text-sm text-slate-700 min-h-[40px]" title={PHONE_ONLY_HINT}>
+          <input type="checkbox" className="w-4 h-4 accent-indigo-600" checked={phoneOnly} onChange={(e) => setPhoneOnly(e.target.checked)} />
+          {PHONE_ONLY_LABEL}
+        </label>
+        <label className="flex items-center gap-2 text-sm text-slate-700 min-h-[40px]" title={NO_LATE_HINT}>
+          <input type="checkbox" className="w-4 h-4 accent-indigo-600" checked={noLate} onChange={(e) => setNoLate(e.target.checked)} />
+          {NO_LATE_LABEL}
         </label>
         <Button size="sm" icon={Play} loading={start.isPending} disabled={!canStart} onClick={onStart} title={canStart ? undefined : 'Начать можно, когда придёт хотя бы один ученик'}>
           Начать для {attempts.length} {studentsWord(attempts.length)}

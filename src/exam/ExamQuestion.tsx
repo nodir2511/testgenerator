@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { FormattedText } from '../components/FormulaEditor';
-import { isEmptyQ, matchingAnswer, openDigits, OPEN_CELLS, pickText, sortByOrder, type Answer, type Lang, type SaveStatus } from './examLogic';
+import { isEmptyQ, matchingAnswer, openDigits, openKeyPress, OPEN_CELLS, OPEN_KEYS, pickText, sortByOrder, type Answer, type Lang, type SaveStatus } from './examLogic';
 import { examTexts, type ExamTexts } from './i18n';
 import { AI_NOTICE } from './watermark';
 
@@ -50,50 +50,43 @@ function OptionBody({ o, lang }: { o: any; lang: Lang }) {
   );
 }
 
-/** Поле числа: клетки по одной цифре, как на бланке (cells — 4 или 5 по предмету). Каждое изменение сразу идёт наверх (там ответ учитывается в счётчике и сдаче), отправка на сервер — с паузой или по blur */
+/**
+ * Поле числа: клетки по одной цифре, как на бланке (cells — 4 или 5 по предмету), и своя цифровая клавиатура под ними.
+ * Системная клавиатура телефона не открывается: полей ввода здесь нет. Каждое нажатие сразу идёт наверх (ответ
+ * учитывается, на сервер уходит после паузы). С компьютера цифры можно набирать и с обычной клавиатуры.
+ */
 function OpenField({ value, cells, t, onChange, onEnter }: { value: string; cells: number; t: ExamTexts; onChange: (v: string, deferred: boolean) => void; onEnter?: () => void }) {
   const [draft, setDraft] = useState(openDigits(value, cells));
-  const refs = React.useRef<Array<HTMLInputElement | null>>([]);
-  const focusAt = (i: number) => setTimeout(() => refs.current[Math.max(0, Math.min(cells - 1, i))]?.focus(), 0);
-  const set = (v: string, at: number) => { setDraft(v); onChange(v, true); focusAt(at); };
+  const press = (key: string) => {
+    const next = openKeyPress(draft, key, cells);
+    if (next === draft) return;
+    setDraft(next);
+    onChange(next, true);
+  };
   return (
-    <div className="open-cells" role="group" aria-label={t.openAria} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onChange(draft, false); }}>
-      {Array.from({ length: cells }, (_, i) => (
-        <input
-          key={i}
-          ref={(el) => { refs.current[i] = el; }}
-          className="open-cell"
-          inputMode="numeric"
-          autoComplete="off"
-          aria-label={t.digitAria(i + 1)}
-          value={draft[i] ?? ''}
-          // клик в любую клетку ведёт к первой свободной: цифры идут слева направо без пропусков
-          onFocus={(e) => { const t = Math.min(draft.length, cells - 1); if (i !== t) { refs.current[t]?.focus(); } else e.target.select(); }}
-          onChange={(e) => {
-            const d = openDigits(e.target.value, cells);
-            if (!d) return;
-            // вставка нескольких цифр или ввод в заполненную клетку: пишем с этой позиции
-            const next = openDigits(draft.slice(0, i) + d + draft.slice(i + 1), cells);
-            set(next, next.length);
-          }}
-          onKeyDown={(e) => {
-            // Enter: ответ принят (уходит на сервер сразу) и идём к следующему вопросу
-            if (e.key === 'Enter') { e.preventDefault(); onChange(draft, false); onEnter?.(); return; }
-            if (e.key === 'Backspace' || e.key === 'Delete') {
-              e.preventDefault();
-              if (draft.length === 0) return;
-              const cut = e.key === 'Backspace' && i === draft.length && draft[i] === undefined ? draft.length - 1 : Math.min(i, draft.length - 1);
-              const next = draft.slice(0, cut) + draft.slice(cut + 1);
-              set(next, next.length);
-            }
-          }}
-          onPaste={(e) => {
-            e.preventDefault();
-            const d = openDigits(e.clipboardData.getData('text'), cells);
-            if (d) set(d, d.length);
-          }}
-        />
-      ))}
+    <div
+      className="open-field" role="group" aria-label={t.openAria} tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') { e.preventDefault(); onChange(draft, false); onEnter?.(); return; }
+        if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); press('back'); return; }
+        if (/^\d$/.test(e.key)) { e.preventDefault(); press(e.key); }
+      }}
+    >
+      <div className="open-cells" aria-live="polite">
+        {Array.from({ length: cells }, (_, i) => (
+          <div key={i} className={`open-cell${i === Math.min(draft.length, cells - 1) && draft.length < cells ? ' cur' : ''}`} aria-label={t.digitAria(i + 1)}>{draft[i] ?? ''}</div>
+        ))}
+      </div>
+      <div className="open-keys">
+        {OPEN_KEYS.map((k) => (
+          <button
+            key={k} type="button" className={k === 'back' || k === 'clear' ? 'open-key aux' : 'open-key'}
+            aria-label={k === 'back' ? t.keyBackAria : k === 'clear' ? t.keyClearAria : undefined}
+            disabled={(k === 'back' || k === 'clear') ? draft.length === 0 : draft.length >= cells}
+            onClick={() => press(k)}
+          >{k === 'back' ? '⌫' : k === 'clear' ? '✕' : k}</button>
+        ))}
+      </div>
     </div>
   );
 }

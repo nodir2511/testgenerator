@@ -183,3 +183,19 @@ export function saveStatus(tqId: string, unsaved: ReadonlySet<string>, failed: R
 export { OPEN_CELLS, openCellsFor };
 /** Открытый ответ: до cells цифр (как клетки на бланке); всё, кроме цифр, отбрасывается */
 export const openDigits = (raw: string, cells: number = OPEN_CELLS): string => raw.replace(/\D/g, '').slice(0, cells);
+
+/** Клавиши своей цифровой клавиатуры открытого ответа, по рядам: 1–9, затем «очистить», 0, «стереть» */
+export const OPEN_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'back'] as const;
+export type OpenKey = (typeof OPEN_KEYS)[number];
+
+/**
+ * Нажатие клавиши своей клавиатуры: цифра дописывается в первую свободную клетку (лишняя не принимается),
+ * back стирает последнюю цифру, clear — все. Системная клавиатура телефона в билете не открывается:
+ * в современных клавиатурах есть встроенный поиск, ИИ и буфер обмена.
+ */
+export function openKeyPress(draft: string, key: string, cells: number = OPEN_CELLS): string {
+  if (key === 'back') return draft.slice(0, -1);
+  if (key === 'clear') return '';
+  if (!/^\d$/.test(key) || draft.length >= cells) return draft;
+  return draft + key;
+}

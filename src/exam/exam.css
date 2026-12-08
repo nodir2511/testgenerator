@@ -125,12 +125,24 @@ body.exam-body {
 .exam-lobby .lobby-count { font-size: min(70vw, 340px); line-height: 1; font-weight: 800; color: var(--btn); animation: lobby-pop 0.5s ease-out; }
 @keyframes lobby-pop { from { transform: scale(1.35); opacity: 0.3; } to { transform: scale(1); opacity: 1; } }
 
-.open-cells { display: flex; gap: 10px; margin-top: 12px; }
+.open-field { margin-top: 12px; }
+.open-field:focus { outline: none; }
+.open-cells { display: flex; gap: 10px; }
 .open-cell {
-  width: 56px; flex: 0 1 56px; min-width: 0; height: 64px; text-align: center; font: inherit; font-size: 28px; font-weight: 800; color: var(--fg);
-  background: var(--bg); border: 2px solid var(--line); border-radius: 12px; padding: 0; caret-color: transparent;
+  width: 56px; flex: 0 1 56px; min-width: 0; height: 64px; display: flex; align-items: center; justify-content: center;
+  font-size: 28px; font-weight: 800; color: var(--fg);
+  background: var(--bg); border: 2px solid var(--line); border-radius: 12px;
 }
-.open-cell:focus { outline: none; border-color: var(--btn); }
+.open-cell.cur { border-color: var(--btn); }
+/* Своя цифровая клавиатура: системная клавиатура телефона в билете не открывается */
+.open-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; max-width: 320px; }
+.open-key {
+  appearance: none; min-height: 54px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg2); color: var(--fg);
+  font: inherit; font-size: 24px; font-weight: 700; touch-action: manipulation; cursor: pointer;
+}
+.open-key.aux { color: var(--hint); font-size: 22px; }
+.open-key:active:not(:disabled) { background: color-mix(in srgb, var(--btn) 18%, var(--bg)); border-color: var(--btn); }
+.open-key:disabled { opacity: 0.4; cursor: default; }
 
 /* Билет: текст не выделяется и не копируется (попытки записываются, см. copyGuard.ts); клетки ответа — как обычно */
 .exam-nocopy, .exam-nocopy * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

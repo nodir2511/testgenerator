@@ -1,4 +1,5 @@
 // Чистые функции раздела «Билеты классу»: состояние запуска, сводка, строки таблицы. Без обращений к базе.
+import { isPhonePlatform, OFFLINE_GAP_MS } from '../../supabase/functions/_shared/exam';
 
 type Finishable = { finished_at: string | null };
 /** Поля запуска, от которых зависит время: старт и длительность задаёт преподаватель, конец общий для класса */
@@ -159,6 +160,52 @@ export function newCopyNames(
 
 export const copyToastText = (names: string[]): string => `Попытка скопировать текст билета: ${names.join(', ')}`;
 
+/** Поля защиты билета в попытке: откуда открыт, попытки с другого устройства, разрывы связи */
+export interface GuardFields {
+  platform?: string | null; device_conflicts?: number | null;
+  offline_count?: number | null; offline_ms?: number | null; last_seen_at?: string | null; away_since?: string | null;
+}
+
+/**
+ * Столбец «Связь». Страница билета подаёт сигнал раз в 15 с; долгий разрыв, не объяснённый уходом со страницы, —
+ * «не на связи» (нет интернета или страницу закрыли). Пока билет идёт и сигнала нет дольше порога — «нет сигнала»
+ * со счётом времени; иначе — сколько раз и на сколько всего. Записанный уход показывает столбец «Уходил».
+ */
+export function offlineView(a: GuardFields, status: AttemptState, now: number): { text: string; now: boolean } {
+  const count = Math.max(0, a.offline_count ?? 0);
+  const seen = a.last_seen_at ? Date.parse(a.last_seen_at) : NaN;
+  if (status === 'running' && !a.away_since && !Number.isNaN(seen) && now - seen > OFFLINE_GAP_MS) {
+    return { text: `нет сигнала · ${formatClock(now - seen)}${count > 0 ? ` · уже было ${timesRu(count)}` : ''}`, now: true };
+  }
+  return { text: count > 0 ? `${timesRu(count)} · всего ${formatAwayMs(a.offline_ms ?? 0)}` : '', now: false };
+}
+
+/** Столбец «Устройство»: «с компьютера» (приложение Telegram не для телефона) и попытки открыть билет с другого устройства */
+export function deviceView(a: GuardFields): string {
+  const parts: string[] = [];
+  if (a.platform && !isPhonePlatform(a.platform)) parts.push('с компьютера');
+  if ((a.device_conflicts ?? 0) > 0) parts.push(`другое устройство: ${timesRu(a.device_conflicts ?? 0)}`);
+  return parts.join(' · ');
+}
+
+/** У кого с прошлого опроса таблицы выросло число попыток с другого устройства (первый опрос только запоминает) */
+export function newDeviceNames(
+  prev: ReadonlyMap<string, number> | null,
+  attempts: Array<{ id: string; student_name: string; device_conflicts?: number | null }>,
+): string[] {
+  if (!prev) return [];
+  return attempts.filter((a) => (a.device_conflicts ?? 0) > (prev.get(a.id) ?? 0)).map((a) => a.student_name);
+}
+
+export const deviceToastText = (names: string[]): string => `Билет пытались открыть с другого устройства: ${names.join(', ')}`;
+
+export const PHONE_ONLY_LABEL = 'Только с телефона';
+export const PHONE_ONLY_HINT = 'Билет откроется только в Telegram на телефоне или планшете. С компьютера ученик увидит просьбу открыть билет на телефоне.';
+export const NO_LATE_LABEL = 'После начала не пускать';
+export const NO_LATE_HINT = 'Кто не вошёл до «Начать», в билет не попадёт. Опоздавшего можно впустить кнопкой в таблице запуска.';
+/** Кнопка в таблице запуска: noLate — вход опоздавшим сейчас закрыт */
+export const lateToggleLabel = (noLate: boolean): string => (noLate ? 'Впускать опоздавших' : 'Закрыть вход опоздавшим');
+
 /** Текст галочки в зале ожидания и подсказка к ней (пороги — AWAY_LIMIT_COUNT и AWAY_LIMIT_MS) */
 export const awayStrictLabel = (maxCount: number, maxMs: number): string =>
   `Закрывать билет за выходы: ${maxCount} выхода или ${Math.round(maxMs / 1000)} секунд вне страницы`;
@@ -176,7 +223,7 @@ export const inviteResultText = (sent: number, failed: number): string =>
 
 export const AWAY_STRICT_HINT = 'Ученик видит это правило и свой счётчик. Закрытый по ошибке билет можно вернуть кнопкой «Вернуть в билет», пока идёт сессия.';
 
-export interface AttemptInput extends Finishable, AwayFields {
+export interface AttemptInput extends Finishable, AwayFields, GuardFields {
   id: string;
   student_name: string;
   tg_username: string | null;
@@ -206,6 +253,13 @@ export interface AttemptRowView {
   copy: string;
   /** Билет закрыло правило о выходах, и сессия ещё идёт: преподаватель может вернуть ученика в билет */
   canReopen: boolean;
+  /** Столбец «Связь» (пусто — разрывов не было) и признак «сигнала нет прямо сейчас» */
+  offline: string;
+  offlineNow: boolean;
+  /** Столбец «Устройство»: «с компьютера», «другое устройство: 2 раза»; пусто — телефон без замечаний */
+  device: string;
+  /** Билет идёт, и его пытались открыть с другого устройства: преподаватель может разрешить смену устройства */
+  canResetDevice: boolean;
 }
 
 export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTimes): AttemptRowView {
@@ -216,11 +270,16 @@ export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTim
     : status === 'timeout' ? 'время вышло, баллы появятся после подсчёта'
     : status === 'not_started' ? 'не начал' : '';
   const away = awayView(a, status, now);
+  const offline = offlineView(a, status, now);
   return {
     away: away.text,
     awayNow: away.now,
     copy: (a.copy_count ?? 0) > 0 ? timesRu(a.copy_count ?? 0) : '',
     canReopen: !!a.away_closed_at && !!a.finished_at && end !== null && Date.parse(end) > now,
+    offline: offline.text,
+    offlineNow: offline.now,
+    device: deviceView(a),
+    canResetDevice: status === 'running' && (a.device_conflicts ?? 0) > 0,
     id: a.id,
     name: a.student_name,
     account: a.tg_username ? `@${a.tg_username}` : (a.tg_name ?? ''),

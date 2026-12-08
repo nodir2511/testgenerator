@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
-import { ExamApiError, apiOpen, apiReport, apiReview, apiStart, waitTelegram, type OpenResponse } from './api';
+import { ExamApiError, apiOpen, apiReport, apiReview, apiStart, isBlockedError, waitTelegram, type OpenResponse } from './api';
 import { ExamTicket } from './ExamTicket';
 import { ExamLobby } from './ExamLobby';
 import { langName } from '../lib/examView';
@@ -200,7 +200,9 @@ export default function ExamApp() {
     }
   }, []);
 
+  const langRef = useRef<Lang | undefined>(undefined); // язык последнего ответа сервера — для сообщений об отказе
   const apply = useCallback((view: OpenResponse) => {
+    langRef.current = view.lang;
     if (view.state === 'finished') {
       const result = resultOf(view);
       if (WANT_REVIEW) { void showReview(view.lang, view.title, result); return; }
@@ -209,6 +211,13 @@ export default function ExamApp() {
     }
     setScreen({ kind: 'view', view });
   }, [showReview]);
+
+  // Идущий билет сервер этому устройству не отдаёт (открыт на другом или «только с телефона»): причина и «Повторить» —
+  // преподаватель может разрешить вход, тогда повтор откроет билет
+  const showBlocked = useCallback((e: unknown) => {
+    const lang = langRef.current;
+    setScreen({ kind: 'message', lang, title: examTexts(lang).blockedTitle, text: errText(e, lang), retry: true });
+  }, []);
 
   const load = useCallback(async () => {
     setScreen({ kind: 'loading' });
@@ -219,10 +228,11 @@ export default function ExamApp() {
     try {
       apply(await apiOpen(CODE));
     } catch (e) {
+      if (isBlockedError(e)) { showBlocked(e); return; }
       const notFound = e instanceof ExamApiError && e.status === 404;
       setScreen({ kind: 'message', title: notFound ? 'Билет не найден' : 'Не удалось открыть билет', text: errText(e), retry: e instanceof ExamApiError && e.retryable });
     }
-  }, [apply]);
+  }, [apply, showBlocked]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -268,7 +278,10 @@ export default function ExamApp() {
       return <ReviewScreen title={screen.title} lang={screen.lang} items={screen.items} onBack={screen.back ? () => setScreen(screen.back!) : undefined} />;
     case 'view': {
       const v = screen.view;
-      if (v.state === 'closed') return <Message title={examTexts(v.lang).closedTitle} text={examTexts(v.lang).closedText} lang={v.lang} />;
+      if (v.state === 'closed') {
+        const t = examTexts(v.lang);
+        return <Message title={v.late ? t.lateTitle : t.closedTitle} text={v.late ? t.lateText : t.closedText} lang={v.lang} />;
+      }
       if (v.state === 'new') {
         return <NameForm view={v} onStart={async (name, lang) => {
           const next = await apiStart(CODE, name, lang);
@@ -277,7 +290,7 @@ export default function ExamApp() {
         }} />;
       }
       if (v.state === 'waiting' || v.state === 'countdown') {
-        return <ExamLobby code={CODE} initial={v} onLeave={apply} />;
+        return <ExamLobby code={CODE} initial={v} onLeave={apply} onBlocked={showBlocked} />;
       }
       if (v.state === 'running') {
         return (

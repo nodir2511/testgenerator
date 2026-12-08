@@ -58,6 +58,14 @@ export interface ExamTexts {
   emptyPlace: string;
   openAria: string;
   digitAria: (n: number) => string;
+  keyBackAria: string;
+  keyClearAria: string;
+  noBackNextFailed: string;
+  questionMissing: string;
+  loadQuestion: string;
+  lateTitle: string;
+  lateText: string;
+  blockedTitle: string;
   // результат и разбор
   done: string;
   score: (score: number, max: number) => string;
@@ -136,6 +144,14 @@ const ru: ExamTexts = {
   emptyPlace: 'Это место в билете пустое — пропустите его.',
   openAria: 'Ответ — число, по одной цифре в клетке',
   digitAria: (n) => `Цифра ${n}`,
+  keyBackAria: 'Стереть цифру',
+  keyClearAria: 'Стереть всё',
+  noBackNextFailed: 'Следующий вопрос не загрузился: нет связи. Нажмите «Далее» ещё раз.',
+  questionMissing: 'Вопрос не загрузился: нет связи.',
+  loadQuestion: 'Загрузить вопрос',
+  lateTitle: 'Вход закрыт',
+  lateText: 'Билет уже начался, и преподаватель закрыл вход. Обратитесь к преподавателю.',
+  blockedTitle: 'Билет не открыт',
   done: 'Билет сдан',
   score: (s, m) => `Вы набрали ${s} из ${m}`,
   viewReview: 'Посмотреть разбор',
@@ -213,6 +229,14 @@ const tg: ExamTexts = {
   emptyPlace: 'Ин ҷой дар билет холӣ аст — онро гузаред.',
   openAria: 'Ҷавоб — адад, дар ҳар катак як рақам',
   digitAria: (n) => `Рақами ${n}`,
+  keyBackAria: 'Рақамро пок кардан',
+  keyClearAria: 'Ҳамаро пок кардан',
+  noBackNextFailed: 'Саволи навбатӣ бор нашуд: пайваст нест. «Ба пеш»-ро боз пахш кунед.',
+  questionMissing: 'Савол бор нашуд: пайваст нест.',
+  loadQuestion: 'Боргирии савол',
+  lateTitle: 'Даромад пӯшида аст',
+  lateText: 'Билет аллакай оғоз шудааст ва омӯзгор даромадро пӯшидааст. Ба омӯзгор муроҷиат кунед.',
+  blockedTitle: 'Билет кушода нашуд',
   done: 'Билет супорида шуд',
   score: (s, m) => `Шумо ${s} аз ${m} гирифтед`,
   viewReview: 'Дидани шарҳ',
@@ -248,6 +272,9 @@ const tg: ExamTexts = {
     bad_question: 'Ин савол дар билети шумо нест.',
     bad_answer: 'Ҷавоб нодуруст навишта шудааст.',
     question_locked: 'Ба ин савол баргаштан мумкин нест.',
+    other_device: 'Билет аллакай дар дастгоҳи дигар кушода шудааст. Агар телефонро иваз карда бошед, аз омӯзгор хоҳиш кунед, ки даромадро иҷозат диҳад.',
+    phone_only: 'Ин билетро танҳо аз телефон гузаштан мумкин аст: онро дар Telegram-и телефон кушоед.',
+    late_closed: 'Даромад пӯшида аст: билет аллакай оғоз шудааст. Ба омӯзгор муроҷиат кунед.',
     not_started: 'Билет ҳанӯз оғоз нашудааст.',
     session_not_started: 'Омӯзгор ҳанӯз билетро оғоз накардааст.',
     review_not_ready: 'Шарҳ вақте пайдо мешавад, ки омӯзгор онро фиристад.',

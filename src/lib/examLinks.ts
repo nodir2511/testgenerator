@@ -23,6 +23,10 @@ export interface ExamLink {
   away_strict?: boolean | null;
   /** Без возврата к вопросам: ученик идёт только вперёд (галочка при «Начать») */
   no_back?: boolean | null;
+  /** Билет открывается только в Telegram на телефоне */
+  phone_only?: boolean | null;
+  /** После начала сессии новые ученики не входят */
+  no_late?: boolean | null;
 }
 
 export interface ExamLinkRow extends ExamLink {
@@ -54,8 +58,11 @@ export async function closeExamLink(code: string): Promise<void> {
 }
 
 /** «Начать»: старт через несколько секунд у всех сразу, minutes — 5..45; проверяет база. Уже начатая сессия возвращается как есть (duration_min может отличаться) */
-export async function startSession(code: string, minutes: number, awayStrict: boolean, noBack: boolean): Promise<ExamLink> {
-  const { data, error } = await supabase.rpc('exam_session_start', { p_code: code, p_minutes: minutes, p_away_strict: awayStrict, p_no_back: noBack });
+export interface StartOptions { awayStrict: boolean; noBack: boolean; phoneOnly: boolean; noLate: boolean }
+export async function startSession(code: string, minutes: number, o: StartOptions): Promise<ExamLink> {
+  const { data, error } = await supabase.rpc('exam_session_start', {
+    p_code: code, p_minutes: minutes, p_away_strict: o.awayStrict, p_no_back: o.noBack, p_phone_only: o.phoneOnly, p_no_late: o.noLate,
+  });
   if (error) throw error;
   return data as ExamLink;
 }
@@ -67,6 +74,18 @@ export async function setAttemptVariant(attemptId: string, ticketId: string): Pr
 }
 
 /** Вернуть в билет ученика, которого закрыло правило о выходах (пока сессия идёт) */
+/** Разрешить ученику другое устройство: привязка билета снимается, он привяжется к следующему открывшему */
+export async function resetAttemptDevice(attemptId: string): Promise<void> {
+  const { error } = await supabase.rpc('exam_attempt_device_reset', { p_attempt_id: attemptId });
+  if (error) throw error;
+}
+
+/** Впускать ли новых учеников после начала сессии (noLate = true — вход закрыт) */
+export async function setLinkLate(code: string, noLate: boolean): Promise<void> {
+  const { error } = await supabase.rpc('exam_link_set_late', { p_code: code, p_no_late: noLate });
+  if (error) throw error;
+}
+
 export async function reopenAttempt(attemptId: string): Promise<void> {
   const { error } = await supabase.rpc('exam_attempt_reopen', { p_attempt_id: attemptId });
   if (error) throw error;
@@ -76,7 +95,7 @@ export async function reopenAttempt(attemptId: string): Promise<void> {
 export async function fetchExamLinks(withAuthors = false): Promise<ExamLinkRow[]> {
   const { data, error } = await supabase
     .from('exam_links')
-    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, batch:ticket_batches(title, generation_params, subject:subjects(name))')
+    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, generation_params, subject:subjects(name))')
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) throw error;
@@ -116,7 +135,7 @@ export type ExamLinkView = ExamLink & { batch: { title: string; subject: { name:
 export async function fetchExamLink(code: string): Promise<ExamLinkView | null> {
   const { data, error } = await supabase
     .from('exam_links')
-    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, batch:ticket_batches(title, subject:subjects(name))')
+    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, subject:subjects(name))')
     .eq('code', code)
     .maybeSingle();
   if (error) throw error;
@@ -133,7 +152,7 @@ export async function fetchServerNow(): Promise<number | null> {
 export async function fetchAttempts(code: string): Promise<Attempt[]> {
   const { data, error } = await supabase
     .from('exam_attempts')
-    .select('id, code, ticket_id, lang, student_name, tg_username, tg_name, started_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, ticket:tickets(ticket_number)')
+    .select('id, code, ticket_id, lang, student_name, tg_username, tg_name, started_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, platform, device_conflicts, offline_count, offline_ms, last_seen_at, ticket:tickets(ticket_number)')
     .eq('code', code)
     .order('started_at', { ascending: true })
     .limit(1000);

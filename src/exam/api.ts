@@ -9,6 +9,8 @@ export interface TgWebApp {
   ready(): void;
   expand(): void;
   colorScheme?: 'light' | 'dark';
+  /** android, ios, tdesktop, macos, web, weba, webk… — что сообщает приложение Telegram */
+  platform?: string;
   onEvent?(e: string, cb: () => void): void;
   offEvent?(e: string, cb: () => void): void;
   HapticFeedback?: { notificationOccurred(s: string): void };
@@ -42,6 +44,10 @@ export class ExamApiError extends Error {
   get retryable() { return this.status === 0 || this.status >= 500; }
 }
 
+/** Сервер не отдаёт идущий билет этому устройству: открыт на другом или разрешён только с телефона */
+export const isBlockedError = (e: unknown): boolean =>
+  e instanceof ExamApiError && (e.code === 'other_device' || e.code === 'phone_only');
+
 // Функции выполняются в регионе базы (Сеул): иначе каждый запрос к базе идёт через полмира. Параметр, а не заголовок x-region: он не вызывает CORS-предпроверку
 const FN_REGION = 'ap-northeast-2';
 const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-exam?forceFunctionRegion=${FN_REGION}`;
@@ -49,6 +55,25 @@ const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-exam?forceF
 /** Смещение часов сервера относительно телефона (мс); null — сервер ещё не ответил со своим временем. Обновляется с каждым ответом. */
 let serverOffsetMs: number | null = null;
 export const getServerOffset = (): number | null => serverOffsetMs;
+
+const DEVICE_KEY = 'exam-device';
+let memoryDevice = '';
+/**
+ * Метка этого устройства: случайная строка, один раз созданная и сохранённая на телефоне. Идущий билет сервер
+ * привязывает к первой метке и с другого устройства его не отдаёт. Хранилище недоступно — метка живёт, пока
+ * открыта страница (после перезахода преподавателю придётся разрешить вход).
+ */
+export function deviceId(): string {
+  if (memoryDevice) return memoryDevice;
+  try { memoryDevice = window.localStorage.getItem(DEVICE_KEY) ?? ''; } catch { /* хранилище закрыто */ }
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(memoryDevice)) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    memoryDevice = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    try { window.localStorage.setItem(DEVICE_KEY, memoryDevice); } catch { /* останется в памяти страницы */ }
+  }
+  return memoryDevice;
+}
 
 /** keepalive — запрос должен уйти, даже если страницу тут же свернули или закрыли (сообщение об уходе) */
 export async function examApi<T>(action: string, body: Record<string, unknown> = {}, opts: { keepalive?: boolean } = {}): Promise<T> {
@@ -60,7 +85,8 @@ export async function examApi<T>(action: string, body: Record<string, unknown> =
       keepalive: opts.keepalive === true,
       // text/plain и подпись в теле: «простой» запрос, браузер не делает CORS-предпроверку (лишний круг до сервера)
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: JSON.stringify({ action, ...body, initData: tgApp()?.initData ?? '' }),
+      // device и platform — для защиты идущего билета: одно устройство и «только с телефона»
+      body: JSON.stringify({ action, ...body, device: deviceId(), platform: tgApp()?.platform ?? '', initData: tgApp()?.initData ?? '' }),
     });
   } catch {
     throw new ExamApiError('network', 'Нет связи с сервером. Проверьте интернет.', 0);
@@ -78,7 +104,8 @@ export interface AwayRules { strict: boolean; maxCount: number; maxMs: number; c
 export type OpenResponse =
   // new: попытки ещё нет; session — идёт ли уже сессия класса (тогда remainingMs — сколько осталось)
   | (ViewBase & { state: 'new'; session?: 'waiting' | 'running'; remainingMs?: number })
-  | (ViewBase & { state: 'closed' })
+  // late — запуск открыт, но преподаватель закрыл вход после начала
+  | (ViewBase & { state: 'closed'; late?: boolean })
   // awayClosed — билет закрыло правило о выходах; canReturn — сессия ещё идёт, преподаватель может вернуть в билет
   | (ViewBase & { state: 'finished'; attempt: { score: number; max: number; review: boolean; awayClosed?: boolean; canReturn?: boolean } })
   // зал ожидания и отсчёт: вопросов нет, только номер варианта (и время старта)
@@ -98,7 +125,10 @@ export const apiFocus = (code: string, away: boolean, ms?: number) =>
   // closed — этим выходом правило закрыло билет; away — счётчики правила после этого сообщения
   examApi<{ ok: boolean; closed?: boolean; away?: AwayRules }>('focus', { code, away, ...(ms == null ? {} : { ms }) }, { keepalive: true });
 /** Ученик перешёл к вопросу с номером pos (с нуля, по порядку в билете): в режиме «без возврата» сервер закрывает прошлые */
-export const apiAdvance = (code: string, pos: number) => examApi<{ ok: boolean; pos?: number }>('advance', { code, pos });
+// В режиме «без возврата» ответ несёт сам вопрос (question) и его номер в билете (index): раньше его на телефоне не было
+export const apiAdvance = (code: string, pos: number) => examApi<{ ok: boolean; pos?: number; index?: number; question?: ExamQ | null }>('advance', { code, pos });
+/** Сигнал связи: страница билета открыта и на связи (раз в EXAM_PING_MS) */
+export const apiPing = (code: string) => examApi<{ ok: boolean }>('ping', { code });
 /** Попытка скопировать текст билета: преподаватель видит счётчик */
 export const apiCopy = (code: string) => examApi<{ ok: boolean }>('copy', { code }, { keepalive: true });
 export const apiSubmit =(code: string) => examApi<{ score: number; max: number; now?: number }>('submit', { code });

@@ -116,6 +116,58 @@ export function awayMs(v: unknown): number | null {
 export const AWAY_LIMIT_COUNT = 3;
 export const AWAY_LIMIT_MS = 10_000;
 
+// ---------------- Защита от списывания: устройство, платформа, связь, вопросы по одному ----------------
+
+/** Страница билета подаёт сигнал связи раз в столько миллисекунд (tg-exam: ping) */
+export const EXAM_PING_MS = 15_000;
+/** Разрыв между сигналами больше этого (три пропущенных сигнала), не объяснённый уходами, — «не на связи» */
+export const OFFLINE_GAP_MS = EXAM_PING_MS * 3;
+
+/** Метка устройства от страницы билета: случайная строка, 16–64 знака; иначе null */
+export function cleanDevice(v: unknown): string | null {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(v) ? v : null;
+}
+
+/** Платформа, которую сообщает приложение Telegram (android, ios, tdesktop, macos, web, weba, webk…); иначе null */
+export function cleanPlatform(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.toLowerCase();
+  return /^[a-z0-9_]{1,20}$/.test(s) ? s : null;
+}
+
+/** Телефон или планшет: приложение Telegram для Android (в том числе Telegram X) или iOS. Всё остальное — компьютер или браузер */
+export const isPhonePlatform = (p: string | null | undefined): boolean => p === 'android' || p === 'android_x' || p === 'ios';
+
+/**
+ * Одно устройство на билет. bound — метка, к которой привязана попытка (пусто — ещё не привязана), given — метка запроса.
+ * claim — привязать к этому устройству; other — билет открыт на другом устройстве, отказ.
+ * Запрос без метки (страница старой версии) проходит, пока билет не привязан.
+ */
+export function deviceCheck(bound: string | null | undefined, given: string | null): 'ok' | 'claim' | 'other' {
+  if (!bound) return given ? 'claim' : 'ok';
+  return given === bound ? 'ok' : 'other';
+}
+
+/**
+ * «Без возврата к вопросам»: какой вопрос показывать ученику, дошедшему до номера pos (с нуля, по порядку в билете).
+ * Пустые места вопросами не считаются: первый настоящий вопрос не раньше pos, иначе последний настоящий; -1 — вопросов нет.
+ * То же правило, что noBackStartPos на странице билета.
+ */
+export function noBackVisibleIndex(questions: Array<{ snapshot: any }>, pos: number): number {
+  const real = questions.flatMap((q, i) => (isEmpty(q.snapshot) ? [] : [i]));
+  if (!real.length) return -1;
+  return real.find((i) => i >= pos) ?? real[real.length - 1];
+}
+
+/**
+ * «Без возврата к вопросам»: на телефон уходит только текущий вопрос. У остальных остаётся номер и тип (для счётчика
+ * и полосы номеров) — ни условия, ни вариантов: будущие вопросы нельзя прочитать заранее даже в данных страницы.
+ */
+export function noBackQuestions<T extends { tqId: string; snapshot: any }>(questions: T[], pos: number): T[] {
+  const visible = noBackVisibleIndex(questions, pos);
+  return questions.map((q, i) => (i === visible || isEmpty(q.snapshot) ? q : { ...q, snapshot: { hidden: true, type: q.snapshot?.type ?? null } }));
+}
+
 /** Счётчики, по которым судит правило: выходы и время сверх тех, что были до возвращения преподавателем */
 export interface AwayCounters { away_count?: number | null; away_ms?: number | null; away_base_count?: number | null; away_base_ms?: number | null }
 export function awayUsed(a: AwayCounters): { count: number; ms: number } {

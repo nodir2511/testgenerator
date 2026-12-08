@@ -85,6 +85,26 @@ alter table public.exam_attempts add column if not exists copy_count int not nul
 alter table public.exam_links add column if not exists no_back boolean not null default false;
 alter table public.exam_attempts add column if not exists pos int not null default 0;
 
+-- Защита от списывания (декабрь 2026).
+-- Одно устройство: device_id — случайная метка телефона, на котором ученик первым открыл идущий билет (пусто — ещё
+--   не привязан); с другого устройства tg-exam билет не отдаёт и ответы не принимает; device_conflicts — сколько раз
+--   билет пытались открыть с другого устройства. Привязку снимает автор запуска (exam_attempt_device_reset).
+-- Откуда открыт: platform — что сообщило приложение Telegram (android, ios, tdesktop, macos, web…); при
+--   exam_links.phone_only («только с телефона») билет отдаётся только android и ios.
+-- Связь: страница билета раз в 15 с подаёт сигнал (exam_attempt_ping): last_seen_at — последний сигнал,
+--   seen_away_ms — away_ms на тот момент; разрыв между сигналами больше порога, не объяснённый записанными уходами,
+--   идёт в offline_count / offline_ms («не на связи»: нет интернета или страницу закрыли). Билет за это не закрывается.
+-- exam_links.no_late — после начала сессии новые ученики не входят (галочка преподавателя, меняется и во время сессии).
+alter table public.exam_links add column if not exists phone_only boolean not null default false;
+alter table public.exam_links add column if not exists no_late boolean not null default false;
+alter table public.exam_attempts add column if not exists device_id text;
+alter table public.exam_attempts add column if not exists device_conflicts int not null default 0;
+alter table public.exam_attempts add column if not exists platform text;
+alter table public.exam_attempts add column if not exists last_seen_at timestamptz;
+alter table public.exam_attempts add column if not exists seen_away_ms bigint not null default 0;
+alter table public.exam_attempts add column if not exists offline_count int not null default 0;
+alter table public.exam_attempts add column if not exists offline_ms bigint not null default 0;
+
 create index if not exists exam_links_batch_idx on public.exam_links (batch_id);
 create index if not exists exam_links_created_by_idx on public.exam_links (created_by);
 create index if not exists exam_attempts_ticket_idx on public.exam_attempts (ticket_id);
@@ -415,7 +435,8 @@ begin
   end if;
   update public.exam_attempts
      set finished_at = null, score = null, max_score = null, away_closed_at = null, away_since = null,
-         away_base_count = away_count, away_base_ms = away_ms
+         away_base_count = away_count, away_base_ms = away_ms,
+         last_seen_at = null -- пока билет был закрыт, сигналов не было: это не «нет связи»
    where id = p_attempt_id;
 end;
 $$;
@@ -424,11 +445,13 @@ $$;
 -- отсчёт 3 с + один интервал опроса клиента (3 с) — каждый ученик успевает увидеть цифры 3, 2, 1.
 -- Сессия должна закончиться до закрытия ссылки (closes_at), иначе отказ.
 -- Уже начатую сессию не трогает (идемпотентно: возвращает строку как есть).
--- p_away_strict — правило о выходах (away_strict), p_no_back — без возврата к вопросам (no_back);
--- по умолчанию оба выключены: прежняя версия сайта их не передаёт.
+-- p_away_strict — правило о выходах (away_strict), p_no_back — без возврата к вопросам (no_back),
+-- p_phone_only — только с телефона (phone_only), p_no_late — после начала новых не пускать (no_late);
+-- по умолчанию все выключены: прежняя версия сайта последние два не передаёт.
 drop function if exists public.exam_session_start(text, int);
 drop function if exists public.exam_session_start(text, int, boolean);
-create or replace function public.exam_session_start(p_code text, p_minutes int, p_away_strict boolean default false, p_no_back boolean default false)
+drop function if exists public.exam_session_start(text, int, boolean, boolean);
+create or replace function public.exam_session_start(p_code text, p_minutes int, p_away_strict boolean default false, p_no_back boolean default false, p_phone_only boolean default false, p_no_late boolean default false)
 returns public.exam_links
 language plpgsql
 security definer
@@ -452,7 +475,8 @@ begin
     raise exception 'Ссылка закроется раньше конца сессии: выберите меньше минут';
   end if;
   update public.exam_links
-     set session_start_at = now() + interval '6 seconds', duration_min = p_minutes, away_strict = coalesce(p_away_strict, false), no_back = coalesce(p_no_back, false)
+     set session_start_at = now() + interval '6 seconds', duration_min = p_minutes, away_strict = coalesce(p_away_strict, false), no_back = coalesce(p_no_back, false),
+         phone_only = coalesce(p_phone_only, false), no_late = coalesce(p_no_late, false)
    where code = p_code
   returning * into l;
   return l;
@@ -487,6 +511,121 @@ begin
 end;
 $$;
 
+-- Одно устройство. Первая метка привязывается к идущей попытке; дальше true — только для неё.
+-- p_count — считать отказ в device_conflicts (tg-exam передаёт true только при открытии билета, не при каждом запросе).
+create or replace function public.exam_attempt_device(p_attempt_id uuid, p_device text, p_count boolean default false)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  cur text;
+begin
+  if p_device is null or length(p_device) < 16 or length(p_device) > 64 then return false; end if;
+  update public.exam_attempts set device_id = p_device
+   where id = p_attempt_id and device_id is null and finished_at is null;
+  select device_id into cur from public.exam_attempts where id = p_attempt_id;
+  if not found then return false; end if;
+  if cur = p_device then return true; end if;
+  if p_count then
+    update public.exam_attempts set device_conflicts = device_conflicts + 1 where id = p_attempt_id;
+  end if;
+  return false;
+end;
+$$;
+
+-- Разрешить другое устройство (телефон сломался, ученик пересел): автор запуска или главный админ.
+-- Привязка снимается, билет привяжется к тому устройству, с которого его откроют следующим.
+create or replace function public.exam_attempt_device_reset(p_attempt_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  a public.exam_attempts;
+  l public.exam_links;
+begin
+  select * into a from public.exam_attempts where id = p_attempt_id for update;
+  if not found then raise exception 'Попытка не найдена'; end if;
+  select * into l from public.exam_links where code = a.code for share;
+  if l.created_by is distinct from auth.uid() and not public.is_owner() then
+    raise exception 'Разрешить другое устройство может только автор запуска';
+  end if;
+  update public.exam_attempts set device_id = null where id = p_attempt_id;
+end;
+$$;
+
+-- Сигнал связи от страницы билета (раз в 15 с), только в идущей сессии. Разрыв с прошлого сигнала больше p_gap_ms,
+-- не объяснённый записанными уходами (законченными с прошлого сигнала и идущим сейчас), — «не на связи».
+create or replace function public.exam_attempt_ping(p_attempt_id uuid, p_gap_ms bigint)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r record;
+  gap bigint := 0;
+begin
+  select a.last_seen_at, a.away_ms, a.seen_away_ms, a.away_since, l.session_start_at
+    into r
+    from public.exam_attempts a
+    join public.exam_links l on l.code = a.code
+   where a.id = p_attempt_id
+     and a.finished_at is null
+     and l.session_start_at is not null
+     and now() >= l.session_start_at
+     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and l.closed_at is null
+     and l.closes_at > now()
+     for update of a;
+  if not found then return; end if;
+  if r.last_seen_at is not null then
+    gap := greatest(0,
+      (extract(epoch from (now() - greatest(r.last_seen_at, r.session_start_at))) * 1000)::bigint
+      - greatest(0, r.away_ms - r.seen_away_ms)
+      - coalesce((extract(epoch from (now() - r.away_since)) * 1000)::bigint, 0));
+  end if;
+  update public.exam_attempts
+     set offline_count = offline_count + case when gap > p_gap_ms then 1 else 0 end,
+         offline_ms = offline_ms + case when gap > p_gap_ms then gap else 0 end,
+         last_seen_at = now(),
+         seen_away_ms = away_ms
+   where id = p_attempt_id;
+end;
+$$;
+
+-- Впускать ли новых учеников после начала сессии: автор запуска или главный админ, пока запуск открыт.
+create or replace function public.exam_link_set_late(p_code text, p_no_late boolean)
+returns public.exam_links
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  l public.exam_links;
+begin
+  select * into l from public.exam_links where code = p_code for update;
+  if not found then raise exception 'Запуск не найден'; end if;
+  if l.created_by is distinct from auth.uid() and not public.is_owner() then
+    raise exception 'Менять вход опоздавших может только автор запуска';
+  end if;
+  if l.closed_at is not null or l.closes_at <= now() then raise exception 'Запуск закрыт'; end if;
+  update public.exam_links set no_late = coalesce(p_no_late, false) where code = p_code returning * into l;
+  return l;
+end;
+$$;
+
+revoke all on function public.exam_attempt_device(uuid, text, boolean) from public, anon, authenticated;
+grant execute on function public.exam_attempt_device(uuid, text, boolean) to service_role;
+revoke all on function public.exam_attempt_ping(uuid, bigint) from public, anon, authenticated;
+grant execute on function public.exam_attempt_ping(uuid, bigint) to service_role;
+revoke all on function public.exam_attempt_device_reset(uuid) from public, anon;
+grant execute on function public.exam_attempt_device_reset(uuid) to authenticated;
+revoke all on function public.exam_link_set_late(text, boolean) from public, anon;
+grant execute on function public.exam_link_set_late(text, boolean) to authenticated;
 revoke all on function public.exam_attempt_save(uuid, text, jsonb) from public, anon, authenticated;
 grant execute on function public.exam_attempt_save(uuid, text, jsonb) to service_role;
 revoke all on function public.exam_attempt_close(uuid) from public, anon, authenticated;
@@ -506,7 +645,7 @@ revoke all on function public.exam_link_create(uuid) from public, anon;
 grant execute on function public.exam_link_create(uuid) to authenticated;
 revoke all on function public.exam_link_close(text) from public, anon;
 grant execute on function public.exam_link_close(text) to authenticated;
-revoke all on function public.exam_session_start(text, int, boolean, boolean) from public, anon;
-grant execute on function public.exam_session_start(text, int, boolean, boolean) to authenticated;
+revoke all on function public.exam_session_start(text, int, boolean, boolean, boolean, boolean) from public, anon;
+grant execute on function public.exam_session_start(text, int, boolean, boolean, boolean, boolean) to authenticated;
 revoke all on function public.exam_attempt_set_variant(uuid, uuid) from public, anon;
 grant execute on function public.exam_attempt_set_variant(uuid, uuid) to authenticated;

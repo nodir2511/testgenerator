@@ -1,18 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
-import { apiOpen, getServerOffset, type LobbyResponse, type OpenResponse } from './api';
+import { apiOpen, getServerOffset, isBlockedError, type LobbyResponse, type OpenResponse } from './api';
 import { lobbyMinutesText, lobbyView, lobbyWaitText } from './examLogic';
 import { examTexts } from './i18n';
 
 const FAST_POLL_MS = 500; // цифры дошли до нуля, а сервер ещё отвечает «отсчёт»
 
 /** Зал ожидания: крупный номер варианта, опрос сервера; после «Начать» — «Скоро начнём…», затем отсчёт 3-2-1 по серверному времени. Когда сервер отдал билет (или закрыл), передаёт ответ наверх. */
-export function ExamLobby({ code, initial, onLeave }: { code: string; initial: LobbyResponse; onLeave: (v: OpenResponse) => void }) {
+export function ExamLobby({ code, initial, onLeave, onBlocked }: {
+  code: string; initial: LobbyResponse; onLeave: (v: OpenResponse) => void;
+  /** Билет начался, но сервер его не отдаёт (другое устройство, только с телефона): наверху покажут причину */
+  onBlocked: (e: unknown) => void;
+}) {
   const [view, setView] = useState<LobbyResponse>(initial);
   const [offline, setOffline] = useState(false);
   const [now, setNow] = useState(Date.now());
   const onLeaveRef = useRef(onLeave);
   onLeaveRef.current = onLeave;
+  const onBlockedRef = useRef(onBlocked);
+  onBlockedRef.current = onBlocked;
 
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -44,8 +50,10 @@ export function ExamLobby({ code, initial, onLeave }: { code: string; initial: L
         setOffline(false);
         if (v.state === 'waiting' || v.state === 'countdown') setView(v);
         else { onLeaveRef.current(v); return; }
-      } catch {
-        if (alive) setOffline(true); // экран не сбрасываем, пробуем снова
+      } catch (e) {
+        if (!alive) return;
+        if (isBlockedError(e)) { onBlockedRef.current(e); return; }
+        setOffline(true); // экран не сбрасываем, пробуем снова
       }
       if (alive) next();
     };

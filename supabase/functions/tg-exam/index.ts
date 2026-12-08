@@ -3,7 +3,13 @@
 // «Билеты классу»: ученик проходит билет набора на странице /tg/exam внутри Telegram,
 // преподаватель рассылает разбор и получает ссылку и итог в бот.
 //
-// Ученик (поле initData в теле или заголовок X-Tg-Init-Data, подпись Telegram): open, start, save, focus, copy, submit, review.
+// Ученик (поле initData в теле или заголовок X-Tg-Init-Data, подпись Telegram): open, start, save, focus, ping, copy, advance, submit, review.
+//   Защита идущего билета (deviceGate): «только с телефона» (exam_links.phone_only — платформа Telegram из запроса),
+//   одно устройство (метка device из запроса привязывается к попытке при первом открытии идущего билета, с другого
+//   устройства — отказ other_device; привязку снимает преподаватель: RPC exam_attempt_device_reset с сайта).
+//   ping — сигнал связи раз в 15 с (RPC exam_attempt_ping): долгий разрыв без записанного ухода — «не на связи».
+//   exam_links.no_late — после начала сессии start новых учеников не принимает (late_closed).
+//   При no_back ученик получает только текущий вопрос (noBackQuestions); следующий приходит в ответе advance.
 //   focus — ученик ушёл со страницы билета или вернулся (RPC exam_attempt_focus); преподаватель видит это в таблице запуска.
 //   Запуск с away_strict (галочка преподавателя при «Начать»): после focus и при open правило о выходах
 //   (RPC exam_attempt_away_check, пороги AWAY_LIMIT_COUNT / AWAY_LIMIT_MS) может закрыть попытку — ученик видит
@@ -37,7 +43,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { logServerError } from '../_shared/serverErrors.ts';
 import {
-  awayMs, awayUsed, AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, chunkLines, inviteTargets, inviteText, closedSummary, examLang, LINK_SEND_BUTTON, linkSendText, pickVariant, publicSnapshot, reviewButtonText, reviewHead, reviewJustSent, reviewLines, reviewSnapshot, scoreAttempt,
+  awayMs, awayUsed, AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, chunkLines, cleanDevice, cleanPlatform, deviceCheck, isPhonePlatform, noBackQuestions, noBackVisibleIndex, OFFLINE_GAP_MS, inviteTargets, inviteText, closedSummary, examLang, LINK_SEND_BUTTON, linkSendText, pickVariant, publicSnapshot, reviewButtonText, reviewHead, reviewJustSent, reviewLines, reviewSnapshot, scoreAttempt,
   sessionEnd, sessionPhase, shuffleOptions, tgPlain,
   type ExamAnswer, type ExamAnswers, type ExamQuestion,
 } from '../_shared/exam.ts';
@@ -72,6 +78,7 @@ const json = (body: unknown, status = 200) =>
 type Link = {
   code: string; batch_id: string; created_by: string; created_at: string; closes_at: string; closed_at: string | null;
   duration_min: number; review_sent_at: string | null; session_start_at: string | null; away_strict: boolean | null; no_back: boolean | null;
+  phone_only: boolean | null; no_late: boolean | null;
   batch: { title: string | null; generation_params: any; subject: { name: string | null } | null } | null;
 };
 type Attempt = {
@@ -79,13 +86,14 @@ type Attempt = {
   deadline_at: string | null; finished_at: string | null; answers: ExamAnswers | null; score: number | null; max_score: number | null;
   lang: string | null;
   away_count: number | null; away_ms: number | null; away_base_count: number | null; away_base_ms: number | null; away_closed_at: string | null; pos: number | null;
+  device_id: string | null; platform: string | null;
   /** номер варианта — только у попытки из readAttempt (один join, без отдельного запроса к tickets) */
   ticket?: { ticket_number: number | null } | null;
 };
 type QCache = Map<string, ExamQuestion[]>;
 
-const LINK_COLS = 'code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, batch:ticket_batches(title, generation_params, subject:subjects(name))';
-const ATTEMPT_COLS = 'id, code, tg_user_id, student_name, ticket_id, started_at, deadline_at, finished_at, answers, score, max_score, lang, away_count, away_ms, away_base_count, away_base_ms, away_closed_at, pos';
+const LINK_COLS = 'code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, generation_params, subject:subjects(name))';
+const ATTEMPT_COLS = 'id, code, tg_user_id, student_name, ticket_id, started_at, deadline_at, finished_at, answers, score, max_score, lang, away_count, away_ms, away_base_count, away_base_ms, away_closed_at, pos, device_id, platform';
 const ATTEMPT_VIEW_COLS = `${ATTEMPT_COLS}, ticket:tickets(ticket_number)`;
 
 const ms = (iso: string | null | undefined) => {
@@ -214,6 +222,44 @@ async function enforceAway(l: Link, a: Attempt, cache: QCache): Promise<{ a: Att
   return { a: { ...(await finalize(fresh, cache)), ticket: a.ticket }, closed: true };
 }
 
+/** Вопросы билета для ученика: без ключей; порядок вариантов и пунктов соответствия — свой у каждой попытки */
+const studentQuestions = (questions: ExamQuestion[], attemptId: string) => questions.map((q) => ({
+  tqId: q.tqId,
+  snapshot: !q.snapshot || q.snapshot.empty === true ? { empty: true, type: q.snapshot?.type ?? null } : shuffleOptions(publicSnapshot(q.snapshot), attemptId, q.tqId),
+}));
+
+/**
+ * Защита идущего билета. Отказ — готовый ответ, иначе null.
+ * 1) «Только с телефона»: приложение Telegram сообщило не android и не ios — билет не отдаём и к устройству не привязываем.
+ * 2) Одно устройство: первая метка привязывается к попытке, с другого устройства — отказ (попытка открыть считается).
+ * Платформа пишется в попытку, если изменилась, — преподаватель видит «с компьютера».
+ */
+async function deviceGate(l: Link, a: Attempt, action: string, body: any): Promise<Response | null> {
+  const platform = cleanPlatform(body.platform);
+  if (l.phone_only === true && !isPhonePlatform(platform)) {
+    return json({ error: 'phone_only', message: 'Этот билет можно проходить только с телефона: откройте его в Telegram на телефоне.' }, 403);
+  }
+  const device = cleanDevice(body.device);
+  let check = deviceCheck(a.device_id, device);
+  if (check === 'claim') {
+    const { data: ok, error } = await sb.rpc('exam_attempt_device', { p_attempt_id: a.id, p_device: device, p_count: false });
+    if (error) throw error;
+    if (ok === true) a.device_id = device; else check = 'other'; // другое устройство привязалось на мгновение раньше
+  }
+  if (check === 'other') {
+    if (action === 'open' && device) {
+      const { error } = await sb.rpc('exam_attempt_device', { p_attempt_id: a.id, p_device: device, p_count: true });
+      if (error) console.warn('tg-exam device count', error.message);
+    }
+    return json({ error: 'other_device', message: 'Билет уже открыт на другом устройстве. Если вы сменили телефон, попросите преподавателя разрешить вход.' }, 409);
+  }
+  if (platform && platform !== a.platform) {
+    const { error } = await sb.from('exam_attempts').update({ platform }).eq('id', a.id);
+    if (error) console.warn('tg-exam platform', error.message); else a.platform = platform;
+  }
+  return null;
+}
+
 /** Номер варианта: из join readAttempt; отдельный запрос — только если попытка прочитана без него */
 async function ticketNumber(a: Attempt): Promise<number | null> {
   if (a.ticket !== undefined) return a.ticket?.ticket_number ?? null;
@@ -270,10 +316,8 @@ async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache)
         deadline: new Date(effEnd(l)).toISOString(), // общий конец сессии (раньше — если запуск закрыт)
         // Пустое место (вопроса не нашлось) — только тип, без остальных полей снимка.
         // Порядок вариантов и пунктов соответствия — свой у каждого ученика (от id попытки), один и тот же при перезаходе
-        questions: questions.map((q) => ({
-          tqId: q.tqId,
-          snapshot: !q.snapshot || q.snapshot.empty === true ? { empty: true, type: q.snapshot?.type ?? null } : shuffleOptions(publicSnapshot(q.snapshot), a.id, q.tqId),
-        })),
+        // Без возврата к вопросам — на телефон уходит только текущий вопрос, у остальных лишь тип
+        questions: l.no_back === true ? noBackQuestions(studentQuestions(questions, a.id), a.pos ?? 0) : studentQuestions(questions, a.id),
         answers: a.answers ?? {},
         away: awayRules(l, a),
         // Без возврата к вопросам: pos — номер самого дальнего вопроса, до которого дошёл ученик
@@ -284,6 +328,8 @@ async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache)
   }
   // Попытки нет: войти можно, пока ссылка открыта и сессия не кончилась (опоздавший получает остаток общего времени)
   const p = phaseOf(l, now);
+  // После начала вход закрыт (галочка преподавателя): опоздавший видит объяснение, а не форму имени
+  if (!a && l.no_late === true && l.session_start_at && linkOpen(l, now) && p !== 'ended') return { ...base, state: 'closed' as const, late: true };
   if (!a && linkOpen(l, now) && l.batch && p !== 'ended') {
     // Отсчёт уже идёт — время выбрано, для текста страницы это «сессия идёт»
     if (p === 'waiting') return { ...base, state: 'new' as const, session: 'waiting' as const };
@@ -395,8 +441,13 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
   // запуска он не закрыт и не истёк, сдавать нечего; лишние запросы к базе не нужны
   const lobby = action === 'open' && ['waiting', 'countdown'].includes(phaseOf(l, now));
   // focus (уход со страницы и возвращение) тоже лёгкий: одно обновление своей попытки
-  if (action !== 'save' && action !== 'focus' && action !== 'copy' && action !== 'advance' && !lobby) await finishExpired(l, now, cache);
+  if (action !== 'save' && action !== 'focus' && action !== 'ping' && action !== 'copy' && action !== 'advance' && !lobby) await finishExpired(l, now, cache);
   let a = await readAttempt(code, tgUser.id);
+  // Идущий билет — только с разрешённой платформы и только с одного устройства
+  if (a && stateOf(a, l, now) === 'running') {
+    const refused = await deviceGate(l, a, action, body);
+    if (refused) return refused;
+  }
 
   switch (action) {
     case 'open':
@@ -406,6 +457,9 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
       if (a) return json(await studentView(l, a, now, cache)); // повторный start — та же попытка
       // Вход в зал: пока ссылка открыта и сессия не кончилась; опоздавший сразу попадает в идущую сессию
       if (!linkOpen(l, now) || !l.batch || phaseOf(l, now) === 'ended') return json(await studentView(l, null, now, cache));
+      if (l.no_late === true && l.session_start_at) {
+        return json({ error: 'late_closed', message: 'Вход закрыт: билет уже начался. Обратитесь к преподавателю.' }, 403);
+      }
       const name = cleanName(body.name);
       if (!name) return json({ error: 'bad_name', message: 'Введите фамилию и имя (от 2 до 80 знаков).' }, 400);
       const { data: tickets, error: tErr } = await sb.from('tickets').select('id').eq('batch_id', l.batch_id);
@@ -417,11 +471,16 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
       // Срок у попытки не пишется: конец общий для всех — effEnd(запуска), от времени входа он не зависит
       const { error } = await sb.from('exam_attempts').upsert({
         code, tg_user_id: tgUser.id, tg_username: tgUser.username ?? null, tg_name: tgName, student_name: name,
-        ticket_id: ticket.id, started_at: now.toISOString(), lang: examLang(body.lang),
+        ticket_id: ticket.id, started_at: now.toISOString(), lang: examLang(body.lang), platform: cleanPlatform(body.platform),
       }, { onConflict: 'code,tg_user_id', ignoreDuplicates: true });
       if (error) throw error;
       a = await readAttempt(code, tgUser.id);
       if (!a) return json({ error: 'start_failed', message: 'Не удалось начать билет. Попробуйте ещё раз.' }, 500);
+      // Опоздавший входит сразу в идущий билет: те же проверки платформы и устройства
+      if (stateOf(a, l, now) === 'running') {
+        const refused = await deviceGate(l, a, action, body);
+        if (refused) return refused;
+      }
       return json(await studentView(l, a, now, cache));
     }
 
@@ -475,13 +534,26 @@ async function studentAction(action: string, body: any, tgUser: TgInitUser): Pro
       return json({ ok: changed === true, closed: res.closed, away: awayRules(l, cur) });
     }
 
+    case 'ping': {
+      // Сигнал связи: только пока билет идёт. Без now в ответе — как у focus
+      if (!a || stateOf(a, l, now) !== 'running') return json({ ok: false });
+      const { error } = await sb.rpc('exam_attempt_ping', { p_attempt_id: a.id, p_gap_ms: OFFLINE_GAP_MS });
+      if (error) throw error;
+      return json({ ok: true });
+    }
+
     case 'advance': {
       if (!a || stateOf(a, l, now) !== 'running') return json({ ok: false });
       const p = Number(body.pos);
       if (!Number.isInteger(p) || p < 0 || p > 1000) return json({ error: 'bad_question', message: 'Некорректный вопрос.' }, 400);
       const { data: pos, error } = await sb.rpc('exam_attempt_advance', { p_attempt_id: a.id, p_pos: p });
       if (error) throw error;
-      return json({ ok: pos != null, pos: pos ?? a.pos ?? 0 });
+      const reached = pos ?? a.pos ?? 0;
+      if (l.no_back !== true) return json({ ok: pos != null, pos: reached });
+      // Без возврата: вместе с новым номером отдаём сам вопрос — раньше его на телефоне не было
+      const list = studentQuestions(await ticketQuestions(a.ticket_id, cache), a.id);
+      const idx = noBackVisibleIndex(list, reached);
+      return json({ ok: pos != null, pos: reached, index: idx, question: idx >= 0 ? list[idx] : null });
     }
 
     case 'copy': {
@@ -663,7 +735,7 @@ async function teacherAction(action: string, body: any, userId: string): Promise
   return json({ error: 'Неизвестное действие' }, 400);
 }
 
-const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'copy', 'advance', 'submit', 'review', 'report']);
+const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'ping', 'copy', 'advance', 'submit', 'review', 'report']);
 const TEACHER_ACTIONS = new Set(['review_send', 'link_send', 'invite_send', 'notify_closed']);
 
 async function handle(req: Request): Promise<Response> {
