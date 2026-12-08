@@ -12,6 +12,9 @@ type TgDiag = TgWebApp & {
   viewportHeight?: number; viewportStableHeight?: number;
 };
 
+interface WakeSentinel { release(): Promise<void>; addEventListener(type: 'release', cb: () => void): void }
+interface WakeLockApi { request(type: 'screen'): Promise<WakeSentinel> }
+
 interface Sizes { w: number; h: number; sw: number; sh: number; aw: number; ah: number; ow: number; oh: number; vw: number; vh: number; dpr: number }
 
 const readSizes = (): Sizes => ({
@@ -122,8 +125,28 @@ export default function ExamDiag() {
       refresh();
     });
 
+    // Удержание экрана (чтобы он не гас во время билета): есть ли оно в этом приложении и выдаёт ли его телефон.
+    // Вторая попытка — после первого нажатия: некоторые приложения выдают удержание только в ответ на действие человека
+    const wl = (navigator as Navigator & { wakeLock?: WakeLockApi }).wakeLock;
+    let sentinel: WakeSentinel | undefined;
+    const tryWake = (when: string) => {
+      if (!wl || sentinel) return;
+      wl.request('screen').then((s) => {
+        if (!alive || sentinel) { void s.release().catch(() => undefined); return; }
+        sentinel = s;
+        add(`удержание экрана (${when}): ПОЛУЧЕНО — экран не должен гаснуть, пока страница открыта`);
+        s.addEventListener('release', () => { sentinel = undefined; add('удержание экрана: снято телефоном'); });
+      }, (e: unknown) => add(`удержание экрана (${when}): ОТКАЗ — ${(e as Error)?.name ?? ''} ${(e as Error)?.message ?? ''}`));
+    };
+    if (!wl) add('удержание экрана: в этом приложении такой возможности НЕТ');
+    tryWake('при открытии');
+    const onFirstTap = () => tryWake('после нажатия');
+    window.addEventListener('pointerdown', onFirstTap, { capture: true, once: true });
+
     return () => {
       alive = false;
+      void sentinel?.release().catch(() => undefined);
+      window.removeEventListener('pointerdown', onFirstTap, true);
       window.clearInterval(tick);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', onFocus);
