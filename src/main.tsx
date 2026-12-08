@@ -90,6 +90,16 @@ if (window.location.pathname === '/tg/exam' || window.location.pathname === '/tg
       </React.Suspense>
     </React.StrictMode>
   );
+} else // /tg/diag — проверка экрана (что страница билета узнаёт о разделённом экране); на сервере её открывает tgMain.tsx
+if (window.location.pathname === '/tg/diag' || window.location.pathname === '/tg/diag/') {
+  const ExamDiag = React.lazy(() => import('./exam/ExamDiag'));
+  root.render(
+    <React.StrictMode>
+      <React.Suspense fallback={null}>
+        <ExamDiag />
+      </React.Suspense>
+    </React.StrictMode>
+  );
 } else // /tg — Telegram Mini App: лёгкая страница без входа через Supabase Auth
 if (window.location.pathname === '/tg' || window.location.pathname.startsWith('/tg/')) {
   const TgApp = React.lazy(() => import('./tg/TgApp'));
