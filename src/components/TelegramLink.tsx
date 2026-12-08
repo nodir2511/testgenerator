@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Send, X, Loader2, Copy, Check, ExternalLink } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { inBaseRegion } from '../lib/fnRegion';
 import { useAuth } from '../hooks/useAuth';
 import { useDialog } from '../hooks/useDialog';
 import { confirmAction } from '../lib/confirm';
@@ -51,7 +52,7 @@ export const TelegramLink: React.FC = () => {
     staleTime: Infinity,
     retry: false,
     queryFn: async () => {
-      const { data } = await supabase.functions.invoke('send-to-telegram', { body: { action: 'bot' } });
+      const { data } = await supabase.functions.invoke(inBaseRegion('send-to-telegram'), { body: { action: 'bot' } });
       return (data?.username as string | undefined) ?? null;
     },
   });

@@ -1,5 +1,6 @@
 // Чистые функции раздела «Билеты классу»: состояние запуска, сводка, строки таблицы. Без обращений к базе.
 import { isPhonePlatform, OFFLINE_GAP_MS } from '../../supabase/functions/_shared/exam';
+import { PHONE_SIDE_MAX } from '../exam/windowGuard';
 
 type Finishable = { finished_at: string | null };
 /** Поля запуска, от которых зависит время: старт и длительность задаёт преподаватель, конец общий для класса */
@@ -188,6 +189,90 @@ export function deviceView(a: GuardFields): string {
   return parts.join(' · ');
 }
 
+/** Окно уже этой доли ширины экрана или ниже этой доли его высоты (в процентах) — «меньше экрана» */
+export const WIN_SHARE_WIDTH_MIN = 85;
+/** По высоте запас больше: без полного экрана Telegram шапка, строка состояния и кнопки телефона занимают до пятой части */
+export const WIN_SHARE_HEIGHT_MIN = 65;
+/** Окно «больше экрана»: телефон сообщает экран и окно в разных единицах — такому замеру не верим */
+const WIN_SHARE_MAX = 110;
+
+const finite = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+/** Страница билета сама заметила, что окно стало меньше, чем было (client_info.s) */
+const isWinSmall = (info: unknown): boolean => !!info && typeof info === 'object' && (info as { s?: unknown }).s === 1;
+
+/**
+ * Отметка об окне Telegram по замеру с телефона ученика (exam_attempts.client_info):
+ *  «окно уменьшено» — страница сама это заметила (окно стало меньше, чем было на этом телефоне), считает уходом
+ *    и закрыла билет заставкой;
+ *  «окно меньше экрана: ширина 70%, высота 59%» — окно заметно меньше экрана телефона: его могли уменьшить ещё до
+ *    входа, когда странице было не с чем сравнивать. Это только отметка — экран телефоны сообщают по-разному.
+ * Пусто — замечаний нет, замера нет или это не телефон (на планшете и компьютере окно и так меньше экрана).
+ */
+export function windowNote(info: unknown, platform: string | null | undefined): string {
+  if (!info || typeof info !== 'object') return '';
+  if (isWinSmall(info)) return 'окно уменьшено';
+  if (!isPhonePlatform(platform)) return '';
+  const i = info as Record<string, unknown>;
+  const w = finite(i.w), h = finite(i.h);
+  const short = Math.min(finite(i.sw), finite(i.sh)), long = Math.max(finite(i.sw), finite(i.sh));
+  if (w < 1 || h < 1 || short < 1 || short > PHONE_SIDE_MAX) return '';
+  // Экран телефон сообщает то «как держат сейчас» (Android), то всегда «стоя» (iPhone) — стороны берём по повороту
+  const landscape = i.a === 90 || i.a === 270 ? true : i.a === 0 || i.a === 180 ? false : w > h;
+  const pw = Math.round((100 * w) / (landscape ? long : short));
+  const ph = Math.round((100 * h) / (landscape ? short : long));
+  if (pw > WIN_SHARE_MAX || ph > WIN_SHARE_MAX) return '';
+  const parts: string[] = [];
+  if (pw < WIN_SHARE_WIDTH_MIN) parts.push(`ширина ${pw}%`);
+  if (ph < WIN_SHARE_HEIGHT_MIN) parts.push(`высота ${ph}%`);
+  return parts.length ? `окно меньше экрана: ${parts.join(', ')}` : '';
+}
+
+/**
+ * Сколько ученик писал билет: от начала сессии (опоздавший — от своего входа) до сдачи.
+ * null — не сдан, сессия не начата или попытку закрыли до начала.
+ */
+export function attemptDurationMs(a: { started_at?: string | null; finished_at: string | null }, sessionStartAt: string | null | undefined): number | null {
+  if (!finishedInSession(a.finished_at, sessionStartAt)) return null;
+  const from = Math.max(Date.parse(sessionStartAt as string), a.started_at ? Date.parse(a.started_at) : 0);
+  const ms = Date.parse(a.finished_at as string) - from;
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+/** Сдавших должно быть не меньше: иначе «обычное время класса» не с чем считать */
+export const FAST_MIN_FINISHED = 4;
+/** «Быстро» — быстрее этой доли обычного (срединного) времени класса… */
+export const FAST_TIME_SHARE = 0.5;
+/** …и при балле не ниже этой доли: быстрая сдача с низким баллом — «сдал наугад», это видно и так */
+export const FAST_SCORE_SHARE = 0.5;
+
+/**
+ * Кто сдал подозрительно быстро: вдвое быстрее обычного для класса при балле не ниже половины. Это повод
+ * присмотреться, а не вывод. Билеты, закрытые правилом о выходах, — не сдача: в расчёт не идут.
+ */
+export function fastFinishIds(
+  attempts: Array<{ id: string; started_at?: string | null; finished_at: string | null; score: number | null; max_score: number | null; away_closed_at?: string | null }>,
+  sessionStartAt: string | null | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  const rows: Array<{ a: (typeof attempts)[number]; ms: number }> = [];
+  for (const a of attempts) {
+    if (a.away_closed_at) continue;
+    const ms = attemptDurationMs(a, sessionStartAt);
+    if (ms !== null) rows.push({ a, ms });
+  }
+  if (rows.length < FAST_MIN_FINISHED) return out;
+  const sorted = rows.map((r) => r.ms).sort((x, y) => x - y);
+  const mid = sorted.length >> 1;
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  for (const { a, ms } of rows) {
+    if (a.score === null || !a.max_score || a.max_score <= 0) continue;
+    if (ms < median * FAST_TIME_SHARE && a.score >= a.max_score * FAST_SCORE_SHARE) out.add(a.id);
+  }
+  return out;
+}
+export const FAST_HINT = 'Сдал вдвое быстрее обычного для класса и набрал не меньше половины баллов — стоит присмотреться';
+export const WIN_RESET_HINT = 'Нажмите, если окно у ученика уже на весь экран, а билет всё ещё закрыт заставкой «Окно Telegram уменьшено»: замер начнётся заново, билет откроется в течение 15 секунд';
+
 /** У кого с прошлого опроса таблицы выросло число попыток с другого устройства (первый опрос только запоминает) */
 export function newDeviceNames(
   prev: ReadonlyMap<string, number> | null,
@@ -208,7 +293,7 @@ export const lateToggleLabel = (noLate: boolean): string => (noLate ? 'Впус�
 
 /** Текст галочки в зале ожидания и подсказка к ней (пороги — AWAY_LIMIT_COUNT и AWAY_LIMIT_MS) */
 export const awayStrictLabel = (maxCount: number, maxMs: number): string =>
-  `Закрывать билет за выходы: ${maxCount} выхода или ${Math.round(maxMs / 1000)} секунд вне страницы`;
+  `Закрывать за выходы: каждый выход закрывает вопрос, ${maxCount} выхода или ${Math.round(maxMs / 1000)} секунд вне страницы — весь билет`;
 export const NO_BACK_LABEL = 'Без возврата к вопросам';
 export const NO_BACK_HINT = 'Ученик отвечает по порядку и не может вернуться к прошлому вопросу. Собрать ответы у соседей и расставить их потом не получится.';
 
@@ -235,6 +320,10 @@ export interface AttemptInput extends Finishable, AwayFields, GuardFields {
   copy_count?: number | null;
   /** Не используется: срок общий для класса (см. sessionEndOf) */
   deadline_at?: string | null;
+  /** Когда ученик вошёл (в зал ожидания или сразу в идущую сессию) */
+  started_at?: string | null;
+  /** Последний замер окна Telegram с телефона ученика (windowNote) */
+  client_info?: unknown;
 }
 export interface AttemptRowView {
   id: string;
@@ -260,9 +349,16 @@ export interface AttemptRowView {
   device: string;
   /** Билет идёт, и его пытались открыть с другого устройства: преподаватель может разрешить смену устройства */
   canResetDevice: boolean;
+  /** Билет идёт, а страница считает окно уменьшенным (билет закрыт заставкой): преподаватель может сбросить замер */
+  canResetWindow: boolean;
+  /** Сколько ученик писал билет: «за 12 мин»; пусто — не сдан (или билет закрыло правило о выходах) */
+  took: string;
+  /** Сдал подозрительно быстро (fastFinishIds) */
+  fast: boolean;
 }
 
-export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTimes): AttemptRowView {
+/** fast — кто сдал подозрительно быстро (fastFinishIds по всем попыткам запуска); без него признак не ставится */
+export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTimes, fast?: ReadonlySet<string>): AttemptRowView {
   const end = sessionEndOf(link);
   const status = attemptState(a, now, end, link.session_start_at);
   // Не сдана, но время вышло: сервер засчитывает такую попытку по сохранённым ответам при ближайшем обращении
@@ -271,6 +367,9 @@ export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTim
     : status === 'not_started' ? 'не начал' : '';
   const away = awayView(a, status, now);
   const offline = offlineView(a, status, now);
+  // Замер окна: у идущего — что сейчас, у сданного — в каком окне сдавал; у не начавшего он ни о чём не говорит
+  const win = status === 'not_started' ? '' : windowNote(a.client_info, a.platform);
+  const took = status === 'finished' && !a.away_closed_at ? attemptDurationMs(a, link.session_start_at) : null;
   return {
     away: away.text,
     awayNow: away.now,
@@ -278,8 +377,11 @@ export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTim
     canReopen: !!a.away_closed_at && !!a.finished_at && end !== null && Date.parse(end) > now,
     offline: offline.text,
     offlineNow: offline.now,
-    device: deviceView(a),
+    device: [deviceView(a), win].filter(Boolean).join(' · '),
     canResetDevice: status === 'running' && (a.device_conflicts ?? 0) > 0,
+    canResetWindow: status === 'running' && isWinSmall(a.client_info),
+    took: took === null ? '' : `за ${formatAwayMs(took)}`,
+    fast: fast?.has(a.id) === true,
     id: a.id,
     name: a.student_name,
     account: a.tg_username ? `@${a.tg_username}` : (a.tg_name ?? ''),
@@ -289,6 +391,34 @@ export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTim
     note,
     finishedAt: a.finished_at,
   };
+}
+
+// ---------------- Таблица запуска на телефоне: карточки вместо широкой таблицы ----------------
+
+/** Замечание по ученику в карточке: графа таблицы, в которой что-то есть */
+export interface RowAlert { key: 'away' | 'copy' | 'offline' | 'device'; label: string; text: string; /** происходит прямо сейчас */ now: boolean }
+type AlertFields = Pick<AttemptRowView, 'away' | 'awayNow' | 'copy' | 'offline' | 'offlineNow' | 'device'>;
+
+/** Замечания для карточки ученика: только то, что есть (пустые графы на телефоне не показываются), в порядке граф таблицы */
+export function rowAlerts(r: AlertFields): RowAlert[] {
+  const out: RowAlert[] = [];
+  if (r.away) out.push({ key: 'away', label: 'Уходил', text: r.away, now: r.awayNow });
+  if (r.copy) out.push({ key: 'copy', label: 'Копировал', text: r.copy, now: false });
+  if (r.offline) out.push({ key: 'offline', label: 'Связь', text: r.offline, now: r.offlineNow });
+  if (r.device) out.push({ key: 'device', label: 'Устройство', text: r.device, now: false });
+  return out;
+}
+
+/** Насколько заметной должна быть карточка: now — ученик сейчас не в билете, note — были замечания или билет сдан слишком быстро, calm — всё спокойно */
+export function rowTone(r: AlertFields & { fast?: boolean }): 'now' | 'note' | 'calm' {
+  if (r.awayNow || r.offlineNow) return 'now';
+  return rowAlerts(r).length > 0 || r.fast === true ? 'note' : 'calm';
+}
+
+/** На телефоне те, кто прямо сейчас не в билете (ушёл со страницы, уменьшил окно, пропал сигнал), идут первыми; остальные — в прежнем порядке */
+export function splitAttention<T extends { awayNow: boolean; offlineNow: boolean }>(rows: T[]): { now: T[]; rest: T[] } {
+  const now = rows.filter((r) => r.awayNow || r.offlineNow);
+  return now.length === 0 ? { now, rest: rows } : { now, rest: rows.filter((r) => !(r.awayNow || r.offlineNow)) };
 }
 
 /** Запустить набор может его автор или главный админ */

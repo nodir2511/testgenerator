@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
+import { inBaseRegion } from '../lib/fnRegion';
 import { assertRowsChanged, passwordErrorText } from '../lib/errors';
 import { passwordChecks, passwordOk } from '../lib/passwordRules';
 import { Profile, UserRole, AuditLog, ROLE_LABELS } from '../types/database';
@@ -72,7 +73,7 @@ export const UserManagementView: React.FC = () => {
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) throw new Error('Сессия не найдена, войдите заново');
 
-      const { data, error } = await supabase.functions.invoke('admin-create-user', {
+      const { data, error } = await supabase.functions.invoke(inBaseRegion('admin-create-user'), {
         body: {
           email: newEmail.trim(),
           password: newPassword,
@@ -136,7 +137,7 @@ export const UserManagementView: React.FC = () => {
         if (pwErr) throw new Error(passwordErrorText(pwErr));
       }
 
-      const { data, error } = await supabase.functions.invoke('admin-update-user', {
+      const { data, error } = await supabase.functions.invoke(inBaseRegion('admin-update-user'), {
         body: {
           userId,
           email: editEmail.trim(),
@@ -269,7 +270,7 @@ export const UserManagementView: React.FC = () => {
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
       if (!accessToken) throw new Error('Сессия не найдена, войдите заново');
-      const { data, error } = await supabase.functions.invoke('admin-delete-user', {
+      const { data, error } = await supabase.functions.invoke(inBaseRegion('admin-delete-user'), {
         body: { userId },
         headers: { Authorization: `Bearer ${accessToken}` },
       });

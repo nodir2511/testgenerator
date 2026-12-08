@@ -165,8 +165,9 @@ export function withUndo(title: string, commit: () => void, onUndo: () => void, 
   window.dispatchEvent(new CustomEvent<UndoToast>(UNDO_EVENT, { detail: { id, title, ms, undo } }));
 }
 
-// Ошибка входа (Supabase Auth) — по-русски и без технических подробностей
-export function authErrorText(err: unknown): string {
+// Ошибка входа (Supabase Auth) — по-русски и без технических подробностей.
+// fallback — текст для нераспознанной ошибки (вход проверяет и текущий пароль при смене своего)
+export function authErrorText(err: unknown, fallback = 'Не удалось войти. Попробуйте ещё раз или обратитесь к администратору.'): string {
   const raw = errText(err);
   const low = raw.toLowerCase();
   const status = Number((err as { status?: number } | null)?.status ?? 0);
@@ -176,7 +177,20 @@ export function authErrorText(err: unknown): string {
   if (status === 429 || low.includes('too many') || low.includes('rate limit') || low.includes('for security purposes')) return 'Слишком много попыток входа. Подождите минуту и попробуйте снова.';
   if (low.includes('failed to fetch') || low.includes('network') || low.includes('load failed')) return 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.';
   if (/[а-яё]/i.test(raw)) return raw;
-  return 'Не удалось войти. Попробуйте ещё раз или обратитесь к администратору.';
+  return fallback;
+}
+
+/** Ошибка сохранения формы одной строкой — по-русски и без технических подробностей; fallback — текст для нераспознанной ошибки */
+export function saveErrorText(err: unknown, fallback: string): string {
+  const raw = errText(err);
+  const low = raw.toLowerCase();
+  const code = String((err as { code?: string } | null)?.code ?? '');
+  const status = Number((err as { status?: number } | null)?.status ?? 0);
+  if (low.includes('failed to fetch') || low.includes('networkerror') || low.includes('network request failed') || low.includes('load failed')) return 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.';
+  if (low.includes('jwt') || low.includes('not authenticated') || low.includes('refresh token') || status === 401) return 'Сессия устарела. Выйдите, войдите заново и повторите.';
+  if (code === '42501' || low.includes('row-level security') || low.includes('permission denied') || status === 403) return 'Нет прав на это изменение. Обратитесь к администратору.';
+  if (/[а-яё]/i.test(raw)) return raw;
+  return fallback;
 }
 
 /** Ошибка смены пароля — по-русски и без технических подробностей */

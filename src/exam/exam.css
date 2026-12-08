@@ -115,11 +115,23 @@ body.exam-body {
   max-width: 640px; margin: 0 auto;
 }
 
-/* Зал ожидания и отсчёт */
-.exam-lobby { min-height: 80vh; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center; padding: 24px 8px; }
-.exam-lobby .lobby-title { font-size: 20px; font-weight: 800; }
+/* Зал ожидания и отсчёт. Пока нарушений нет, на экране почти один номер варианта: преподаватель должен видеть его
+   издалека. Высота цифр — --w процентов ширины окна (lobbyDigitWidth: чем длиннее номер, тем меньше), но не больше
+   0,6 высоты окна и не больше, чем при ширине 640 px (шире страница не становится); строка сжата до самих цифр
+   (line-height 0.8: выносных элементов у цифр нет). Ученик что-то сделал (класс warned, см. LobbyScreen) — под
+   номером красное предупреждение, а номер уступает ему место (--k) */
+.exam-lobby {
+  --vh: var(--tg-viewport-stable-height, 100vh);
+  min-height: 80vh; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center; padding: 24px 8px;
+}
+.exam-lobby .lobby-title { font-size: 17px; font-weight: 700; }
 .exam-lobby .lobby-label { color: var(--hint); font-size: 18px; margin-top: 12px; }
-.exam-lobby .lobby-digit { font-size: min(34vw, 260px); line-height: 1; font-weight: 800; color: var(--btn); font-variant-numeric: tabular-nums; }
+.exam-lobby .lobby-digit {
+  --w: 66; --k: 1;
+  font-size: min(calc(var(--w) * var(--k) * 1vw), calc(var(--vh) * 0.6 * var(--k)), calc(var(--w) * var(--k) * 6.4px));
+  line-height: 0.8; font-weight: 800; color: var(--btn); font-variant-numeric: tabular-nums;
+}
+.exam-lobby.warned .lobby-digit { --k: 0.7; }
 .exam-lobby .lobby-wait { font-size: 18px; font-weight: 600; }
 .exam-lobby .lobby-offline { color: var(--bad); font-size: 14px; font-weight: 600; min-height: 20px; }
 .exam-lobby .lobby-count { font-size: min(70vw, 340px); line-height: 1; font-weight: 800; color: var(--btn); animation: lobby-pop 0.5s ease-out; }
@@ -149,12 +161,30 @@ body.exam-body {
 .exam-nocopy input, .exam-nocopy textarea { -webkit-user-select: text; user-select: text; }
 .exam-nocopy img { -webkit-user-drag: none; }
 .exam-rule { font-size: 14px; padding: 10px 14px; }
-.exam-lobby .lobby-rules { color: var(--hint); font-size: 14px; max-width: 420px; margin-top: 8px; }
 
 /* Полный экран Telegram: шапка билета не уходит под вырез и кнопки Telegram (вне полного экрана отступы равны нулю) */
 .exam-nocopy .exam-bar { padding-top: calc(8px + var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)); }
 /* Водяной знак с именем ученика поверх билета: нажатия проходят сквозь него */
 .exam-wm { position: fixed; inset: 0; z-index: 30; pointer-events: none; background-repeat: repeat; }
+
+/* Окно Telegram уменьшено (плавающее окно, экран пополам): билет закрыт сплошной заставкой поверх всего, пока окно не развернут */
+.exam-block {
+  position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px; padding: 24px 20px; text-align: center; overflow: auto;
+}
+.exam-block b { font-size: 20px; }
+.exam-block .hint { max-width: 420px; }
+.exam-lobby .lobby-warn { color: var(--bad); font-size: 16px; font-weight: 700; max-width: 420px; }
 /* Цитата о честности для всех, кому покажут задание: мелкая, цветом обычного текста (чёрная в светлой теме) */
 .q-ai { font-style: italic; font-size: 9px; line-height: 1.25; margin-top: 6px; color: var(--fg); }
 .exam-strip button:disabled { opacity: 0.55; cursor: default; }
+
+/* Было нарушение (выход, попытка копировать, сгоревший вопрос): шапка билета красная до конца — преподаватель видит
+   это издалека. Сгоревший вопрос: в полосе номеров зачёркнут, ответ на нём не меняется */
+.exam-bar.flagged { background: var(--bad); border-bottom-color: var(--bad); color: #fff; }
+.exam-bar.flagged .count, .exam-bar.flagged .timer.low, .exam-bar.flagged .saving, .exam-bar.flagged .unsaved { color: #fff; }
+.exam-bar.flagged .exam-progress { background: rgba(255, 255, 255, 0.35); }
+.exam-bar.flagged .exam-progress > div { background: #fff; }
+.exam-strip button.burned { border-color: var(--bad); color: var(--bad); text-decoration: line-through; }
+.exam-strip button.cur.burned { background: var(--bg); color: var(--bad); border-color: var(--btn); box-shadow: inset 0 0 0 1.5px var(--btn); }
+.exam-burned > .exam-card:last-child { opacity: 0.6; pointer-events: none; }

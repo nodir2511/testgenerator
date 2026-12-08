@@ -21,6 +21,8 @@ interface AuthContextType {
   signIn: (email: string, pass: string) => Promise<{ error: Error | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  /** ФИО только что сохранено на странице «Профиль»: показать его сразу, не перечитывая профиль из базы */
+  applyOwnName: (fullName: string) => void;
 }
 
 /** Пользователь вышел: main.tsx по этому событию очищает кэш запросов */
@@ -72,6 +74,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshProfile = async () => {
     if (user) await loadAccount(user.id);
+  };
+
+  const applyOwnName = (fullName: string) => {
+    setProfile((p) => (p ? { ...p, full_name: fullName } : p));
   };
 
   // Пользователь, чей профиль уже загружен: повторные события (первая сессия, обновление токена) профиль не перечитывают
@@ -160,6 +166,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signIn,
         signOut,
         refreshProfile,
+        applyOwnName,
       }}
     >
       {children}

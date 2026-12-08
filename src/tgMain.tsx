@@ -19,6 +19,6 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   </React.StrictMode>
 );
 
-// Отчёты об ошибках нужны клиенту базы: подключаем их после показа страницы, чтобы не задерживать её
-const later = () => { void import('./lib/errorReporter').then((m) => m.installGlobalErrorReporting()).catch(() => undefined); };
+// Отчёты об ошибках — лёгкие, без клиента базы; подключаем их после показа страницы, чтобы не задерживать её
+const later = () => { void import('./lib/errorReporterLite').then((m) => m.installGlobalErrorReporting()).catch(() => undefined); };
 window.setTimeout(later, 4000);

@@ -148,6 +148,88 @@ export function deviceCheck(bound: string | null | undefined, given: string | nu
   return given === bound ? 'ok' : 'other';
 }
 
+// ---------------- Окно и сигналы страницы билета ----------------
+
+/**
+ * Замер окна Telegram с телефона ученика (exam_attempts.client_info): w, h — область страницы; sw, sh, dpr — экран,
+ * как его сообщает телефон; a — поворот экрана (0, 90, 180, 270; −1 — неизвестен); fs — полный экран Telegram;
+ * s — окно меньше, чем было (плавающее окно, экран пополам: страница засчитывает это уходом); mw, mh — наибольший
+ * размер окна в этой ориентации. По замеру преподаватель видит «окно уменьшено» и «окно меньше экрана».
+ */
+export interface ClientWin { w: number; h: number; sw: number; sh: number; dpr: number; a: number; fs: number; s: number; mw: number; mh: number }
+const WIN_SIDE_MAX = 20_000;
+const WIN_KEYS: Array<keyof ClientWin> = ['w', 'h', 'sw', 'sh', 'dpr', 'a', 'fs', 's', 'mw', 'mh'];
+
+/** Замер окна из запроса: только числа в разумных пределах; без размеров окна — null */
+export function cleanWin(v: unknown): ClientWin | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const side = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? Math.max(0, Math.min(WIN_SIDE_MAX, Math.round(x))) : 0);
+  const flag = (x: unknown) => (x === true || (typeof x === 'number' && x > 0) ? 1 : 0);
+  const w = side(o.w), h = side(o.h);
+  if (w < 1 || h < 1) return null;
+  const dpr = typeof o.dpr === 'number' && Number.isFinite(o.dpr) ? Math.round(Math.max(0, Math.min(10, o.dpr)) * 100) / 100 : 0;
+  const a = o.a === 0 || o.a === 90 || o.a === 180 || o.a === 270 ? o.a : -1;
+  return { w, h, sw: side(o.sw), sh: side(o.sh), dpr, a, fs: flag(o.fs), s: flag(o.s), mw: side(o.mw), mh: side(o.mh) };
+}
+
+/**
+ * Номер замера, к которому относится снимок окна из запроса (поле e; у страницы без номера — 0). Преподаватель сбросил
+ * замер или вернул ученика в билет — номер в попытке вырос (win_epoch), и снимок с прежним номером уже ничего не значит:
+ * его сделали до сброса, записывать его нельзя — иначе снятая отметка «окно уменьшено» вернулась бы на доску.
+ */
+export function winEpochOf(v: unknown): number {
+  if (!v || typeof v !== 'object') return 0;
+  const e = (v as { e?: unknown }).e;
+  return typeof e === 'number' && Number.isFinite(e) && e > 0 ? Math.floor(e) : 0;
+}
+
+/**
+ * Выход сжигает вопрос (правило о выходах включено): вопрос, который был на экране в момент выхода, закрывается —
+ * ответ на него остаётся таким, каким был. tq — id места в билете, которое прислала страница. Сгорает он, только если
+ * этот запрос засчитал новый выход (счётчик выходов вырос: before → after), вопрос есть в билете и ещё не сгорел.
+ */
+export function burnTarget(o: { strict: boolean; before: number; after: number; tq: unknown; ids: string[]; burned: string[] }): string | null {
+  if (!o.strict || !(o.after > o.before) || typeof o.tq !== 'string') return null;
+  return o.ids.includes(o.tq) && !o.burned.includes(o.tq) ? o.tq : null;
+}
+
+/** Сгоревшие вопросы попытки (exam_attempts.burned): только строки, без повторов */
+export function burnedOf(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.filter((x): x is string => typeof x === 'string'))];
+}
+
+/** Записанный замер тот же, что пришёл (порядок полей в базе другой) — обновлять попытку не нужно */
+export function sameWin(stored: unknown, next: ClientWin): boolean {
+  if (!stored || typeof stored !== 'object') return false;
+  const o = stored as Record<string, unknown>;
+  return WIN_KEYS.every((k) => o[k] === next[k]);
+}
+
+/** Столько записей журнала сигналов сервер берёт из одного запроса; в попытке хранятся последние SIGNALS_KEEP (exam_attempt_signals) */
+export const SIGNALS_PER_REQUEST = 120;
+export const SIGNALS_KEEP = 600;
+export type SignalRecord = [number, string, ...number[]];
+
+/**
+ * Журнал сигналов страницы билета из запроса (exam_attempts.signals): запись — [время телефона, короткое имя, числа…].
+ * Журнал нужен только для разбора, что сообщает телефон; на уходы и баллы не влияет. Всё, что не похоже на запись, отбрасывается.
+ */
+export function cleanSignals(v: unknown): SignalRecord[] {
+  if (!Array.isArray(v)) return [];
+  const out: SignalRecord[] = [];
+  const LIMIT = 1e13;
+  for (const e of v.slice(0, SIGNALS_PER_REQUEST)) {
+    if (!Array.isArray(e) || e.length < 2 || e.length > 8) continue;
+    const [t, code, ...rest] = e as unknown[];
+    if (typeof t !== 'number' || !Number.isFinite(t) || typeof code !== 'string' || !/^[a-z0-9]{1,6}$/.test(code)) continue;
+    if (!rest.every((n) => typeof n === 'number' && !Number.isNaN(n))) continue;
+    out.push([Math.round(t), code, ...(rest as number[]).map((n) => Math.max(-LIMIT, Math.min(LIMIT, Math.round(n))))]);
+  }
+  return out;
+}
+
 /**
  * «Без возврата к вопросам»: какой вопрос показывать ученику, дошедшему до номера pos (с нуля, по порядку в билете).
  * Пустые места вопросами не считаются: первый настоящий вопрос не раньше pos, иначе последний настоящий; -1 — вопросов нет.
@@ -457,4 +539,32 @@ export function clampMinutes(v: unknown): number | null {
 /** Цифра отсчёта 3,2,1; 0 — отсчёт закончен. */
 export function countdownDigit(startsAtMs: number, nowMs: number): number {
   return Math.min(EXAM_COUNTDOWN_SEC, Math.max(0, Math.ceil((startsAtMs - nowMs) / 1000)));
+}
+
+// ---------- Один запрос к базе на запрос ученика ----------
+// Функция tg-exam работает рядом с базой, но каждое обращение к базе — отдельный путь туда и обратно. Запуск, своя
+// попытка (exam_attempts ссылается на exam_links), номер варианта и — для save, focus, advance — вопросы билета
+// читаются одним запросом: попытка вложена в запуск и отфильтрована по tg_user_id (фильтр attempts.tg_user_id).
+
+/** select для exam_links: попытка (attempts) с номером варианта, при withQuestions — и вопросы варианта */
+export const ctxSelect = (linkCols: string, attemptCols: string, withQuestions: boolean): string =>
+  `${linkCols}, attempts:exam_attempts(${attemptCols}, ticket:tickets(ticket_number${withQuestions ? ', questions:ticket_questions(id, order_index, question_snapshot)' : ''}))`;
+
+/**
+ * Разобрать строку ctxSelect: запуск без вложенной попытки, попытка (или null) с ticket = { ticket_number } и
+ * вопросы варианта по order_index (null — не запрашивали или варианта нет).
+ */
+export function splitCtx(row: any): { link: any; attempt: any | null; questions: ExamQuestion[] | null } | null {
+  if (!row) return null;
+  const { attempts, ...link } = row;
+  const raw = Array.isArray(attempts) ? attempts[0] ?? null : null;
+  if (!raw) return { link, attempt: null, questions: null };
+  const t = raw.ticket ?? null;
+  const questions: ExamQuestion[] | null = t && Array.isArray(t.questions)
+    ? [...t.questions]
+      .sort((x: any, y: any) => Number(x.order_index) - Number(y.order_index))
+      .map((q: any) => ({ tqId: String(q.id), snapshot: q.question_snapshot }))
+    : null;
+  const attempt = { ...raw, ticket: t ? { ticket_number: t.ticket_number ?? null } : null };
+  return { link, attempt, questions };
 }

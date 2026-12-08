@@ -196,7 +196,7 @@ describe('уходы со страницы билета', () => {
     expect(newCopyNames(null, rows)).toEqual([]);
     expect(newCopyNames(new Map([['a', 1], ['b', 0]]), [rows[0], { ...rows[1], copy_count: 2 }])).toEqual(['Каримова Зарина']);
     expect(copyToastText(['Каримова Зарина'])).toBe('Попытка скопировать текст билета: Каримова Зарина');
-    expect(awayStrictLabel(3, 10_000)).toBe('Закрывать билет за выходы: 3 выхода или 10 секунд вне страницы');
+    expect(awayStrictLabel(3, 10_000)).toBe('Закрывать за выходы: каждый выход закрывает вопрос, 3 выхода или 10 секунд вне страницы — весь билет');
   });
 });
 

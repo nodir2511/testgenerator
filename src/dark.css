@@ -1,6 +1,7 @@
 /* АВТОМАТИЧЕСКИ СОЗДАНО scripts/gen-dark-css.mjs — не правьте вручную (npm run theme:dark).
    Тёмная тема включается классом .dark на <html>; светлая остаётся как есть. */
 .dark .active\:bg-slate-100:active{background-color:#1e293b}
+.dark .active\:bg-slate-200\/60:active{background-color:rgb(51 65 85 / 0.6)}
 .dark .bg-amber-100{background-color:rgb(245 158 11 / 0.2)}
 .dark .bg-amber-50{background-color:rgb(245 158 11 / 0.12)}
 .dark .bg-amber-50\/40{background-color:rgb(245 158 11 / 0.048)}
@@ -63,6 +64,7 @@
 .dark .disabled\:text-slate-400:disabled{color:#64748b}
 .dark .disabled\:text-slate-500:disabled{color:#94a3b8}
 .dark .disabled\:text-slate-600:disabled{color:#aab7c9}
+.dark .divide-rose-200>:not([hidden])~:not([hidden]){border-color:rgb(244 63 94 / 0.35)}
 .dark .divide-slate-100>:not([hidden])~:not([hidden]){border-color:#1e293b}
 .dark .divide-slate-200>:not([hidden])~:not([hidden]){border-color:#334155}
 .dark .focus\:bg-white:focus{background-color:#0f172a}

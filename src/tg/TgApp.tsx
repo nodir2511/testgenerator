@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, TG_LIMITS, checkSettings, fitSettings, shortName } from '../../supabase/functions/_shared/ticketing';
 import { loadTelegramScript } from './telegramScript';
+import { FN_REGION } from '../lib/fnRegion';
 import './tg.css';
 
 // Telegram Mini App: сбор билетов. Данные и генерация — через Edge Function tg-app,
@@ -54,7 +55,6 @@ interface WebApp {
 const wa = (): WebApp | undefined => (window as unknown as { Telegram?: { WebApp?: WebApp } }).Telegram?.WebApp;
 
 // Функции выполняются в регионе базы (Сеул): иначе каждый запрос к базе идёт через полмира. Параметр, а не заголовок x-region: он не вызывает CORS-предпроверку
-const FN_REGION = 'ap-northeast-2';
 const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-app?forceFunctionRegion=${FN_REGION}`;
 
 class ApiError extends Error {

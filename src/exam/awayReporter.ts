@@ -5,12 +5,14 @@
  * hidden / visible — страница скрыта или снова видна (visibilitychange, pagehide);
  * blur / focus — окно потеряло или получило фокус (другое окно или приложение поверх);
  * inactive / active — мини-приложение Telegram свернули или вернули;
+ * small / full — окно Telegram стало меньше, чем было (плавающее окно, экран пополам), или его снова развернули:
+ *   страница при этом остаётся «видимой» и «в фокусе», других сигналов телефон не даёт;
  * touch — ученик нажал на страницу: он точно здесь, даже если «возвратное» событие не пришло.
  */
-export type FocusSignal = 'hidden' | 'visible' | 'blur' | 'focus' | 'inactive' | 'active' | 'touch';
-export interface FocusFlags { hidden: boolean; blurred: boolean; inactive: boolean }
+export type FocusSignal = 'hidden' | 'visible' | 'blur' | 'focus' | 'inactive' | 'active' | 'small' | 'full' | 'touch';
+export interface FocusFlags { hidden: boolean; blurred: boolean; inactive: boolean; small: boolean }
 
-export const NO_FOCUS_FLAGS: FocusFlags = { hidden: false, blurred: false, inactive: false };
+export const NO_FOCUS_FLAGS: FocusFlags = { hidden: false, blurred: false, inactive: false, small: false };
 
 /**
  * Считаем события, а не состояние: в Telegram Web страница открывается во фрейме без фокуса,
@@ -24,14 +26,21 @@ export function applyFocusSignal(f: FocusFlags, s: FocusSignal): FocusFlags {
     case 'focus': return { ...f, blurred: false };
     case 'inactive': return { ...f, inactive: true };
     case 'active': return { ...f, inactive: false };
-    case 'touch': return NO_FOCUS_FLAGS;
+    case 'small': return { ...f, small: true };
+    case 'full': return { ...f, small: false };
+    // Нажатие доказывает, что ученик на странице, но не что окно развернули: «уменьшено» остаётся
+    case 'touch': return { ...NO_FOCUS_FLAGS, small: f.small };
   }
 }
 
-export const isAway = (f: FocusFlags): boolean => f.hidden || f.blurred || f.inactive;
+export const isAway = (f: FocusFlags): boolean => f.hidden || f.blurred || f.inactive || f.small;
 
-/** Отправка на сервер: away = true — ушёл, false — вернулся (ms — сколько был не на странице по часам телефона) */
-export type FocusSend = (away: boolean, ms?: number) => Promise<unknown>;
+/**
+ * Отправка на сервер: away = true — ушёл, false — вернулся (ms — сколько был не на странице по часам телефона).
+ * q — вопрос, который был на экране в момент ухода (при правиле о выходах сервер его сжигает); только у сообщения,
+ * которое засчитывает новый уход
+ */
+export type FocusSend = (away: boolean, ms?: number, q?: string) => Promise<unknown>;
 
 export interface AwayReporterOptions {
   /** Пауза перед повтором после сбоя связи */
@@ -40,6 +49,8 @@ export interface AwayReporterOptions {
   maxTries?: number;
   /** Сбой, после которого стоит повторить (нет связи, ошибка сервера); остальные — сообщение отбрасывается */
   isRetryable?: (e: unknown) => boolean;
+  /** Вопрос на экране сейчас (id места в билете): запоминается в момент ухода */
+  question?: () => string | undefined;
 }
 
 export interface AwayReporter {
@@ -52,6 +63,12 @@ export interface AwayReporter {
    * или прошлое возвращение не дошло) — закрыть тот уход. Ученик на странице и уходов нет — на сервере ничего не меняется.
    */
   arrive(): void;
+  /**
+   * Ученика не было ms миллисекунд, а уход никто не записал: телефон «заморозил» страницу в фоне раньше, чем она
+   * узнала об уходе (так делает iPhone). Сервер засчитает один уход этой длительности. Пока ученик и так записан
+   * ушедшим, ничего не добавляется — тот уход уже считается.
+   */
+  missed(ms: number): void;
   /** Билет закончен: ничего больше не отправлять */
   stop(): void;
   /** Сколько раз ученик уходил, пока открыта страница */
@@ -61,7 +78,7 @@ export interface AwayReporter {
 export const AWAY_RETRY_MS = 4000;
 export const AWAY_MAX_TRIES = 5;
 
-interface Op { away: boolean; ms?: number; tries: number }
+interface Op { away: boolean; ms?: number; q?: string; tries: number }
 
 /**
  * Сообщения уходят строго по одному и по порядку: возвращение, обогнавшее уход, сервер принял бы за новый уход.
@@ -72,6 +89,7 @@ export function createAwayReporter(send: FocusSend, opts: AwayReporterOptions = 
   const retryMs = opts.retryMs ?? AWAY_RETRY_MS;
   const maxTries = opts.maxTries ?? AWAY_MAX_TRIES;
   const isRetryable = opts.isRetryable ?? (() => true);
+  const question = opts.question ?? (() => undefined);
   const queue: Op[] = [];
   let awayAt: number | null = null;
   let count = 0;
@@ -86,7 +104,7 @@ export function createAwayReporter(send: FocusSend, opts: AwayReporterOptions = 
       while (queue.length && !stopped) {
         const op = queue[0];
         try {
-          await send(op.away, op.ms);
+          await send(op.away, op.ms, op.q);
           queue.shift();
         } catch (e) {
           op.tries++;
@@ -106,7 +124,7 @@ export function createAwayReporter(send: FocusSend, opts: AwayReporterOptions = 
       if (stopped || awayAt !== null) return;
       awayAt = now;
       count++;
-      queue.push({ away: true, tries: 0 });
+      queue.push({ away: true, q: question(), tries: 0 });
       void pump();
     },
     back(now = Date.now()) {
@@ -115,15 +133,23 @@ export function createAwayReporter(send: FocusSend, opts: AwayReporterOptions = 
       awayAt = null;
       // Уход ещё не отправлен (ждёт очереди или повтора) — убираем: возвращение несёт длительность и заменит его.
       // Уход, который отправляется прямо сейчас (busy, первый в очереди), не трогаем
+      // Вместе с ним возвращение забирает и вопрос ухода: сервер засчитает уход по возвращению и сожжёт тот вопрос
       const last = queue[queue.length - 1];
-      if (last?.away && !(busy && queue.length === 1)) queue.pop();
-      queue.push({ away: false, ms, tries: 0 });
+      let q: string | undefined;
+      if (last?.away && !(busy && queue.length === 1)) q = queue.pop()!.q;
+      queue.push({ away: false, ms, q, tries: 0 });
       if (timer) { clearTimeout(timer); timer = null; }
       void pump();
     },
     arrive() {
       if (stopped || awayAt !== null) return;
       queue.push({ away: false, tries: 0 });
+      void pump();
+    },
+    missed(ms) {
+      if (stopped || awayAt !== null || !(ms >= 1)) return;
+      count++;
+      queue.push({ away: false, ms: Math.round(ms), q: question(), tries: 0 });
       void pump();
     },
     stop() {

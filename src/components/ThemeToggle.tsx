@@ -1,6 +1,5 @@
 import { Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme, type ThemePref } from '../hooks/useTheme';
-import { IconButton } from './ui';
 import { cn } from '../lib/cn';
 
 const OPTIONS: Array<{ id: ThemePref; label: string; icon: typeof Sun }> = [
@@ -9,23 +8,7 @@ const OPTIONS: Array<{ id: ThemePref; label: string; icon: typeof Sun }> = [
   { id: 'system', label: 'Как в системе', icon: Monitor },
 ];
 
-/** Кнопка в шапке: по нажатию меняет тему по кругу — светлая, тёмная, как в системе */
-export function ThemeButton({ className }: { className?: string }) {
-  const { pref, setPref } = useTheme();
-  const i = OPTIONS.findIndex((o) => o.id === pref);
-  const current = OPTIONS[i];
-  const next = OPTIONS[(i + 1) % OPTIONS.length];
-  return (
-    <IconButton
-      icon={current.icon}
-      label={`Тема: ${current.label.toLowerCase()}. Нажмите, чтобы выбрать «${next.label.toLowerCase()}»`}
-      onClick={() => setPref(next.id)}
-      className={cn('w-10 h-10 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50', className)}
-    />
-  );
-}
-
-/** Три кнопки выбора темы — для меню на телефоне */
+/** Три кнопки выбора темы на странице «Профиль»: светлая, тёмная или как в системе */
 export function ThemeSegmented() {
   const { pref, setPref } = useTheme();
   return (

@@ -3,17 +3,20 @@ import { ExamApiError, apiAdvance, apiCopy, apiFocus, apiOpen, apiPing, apiSave,
 import { EXAM_PING_MS } from '../../supabase/functions/_shared/exam';
 import { COPY_EVENTS, createCopyGuard, isEditable } from './copyGuard';
 import { watermarkImage, watermarkText } from './watermark';
-import { applyFocusSignal, createAwayReporter, isAway, NO_FOCUS_FLAGS, type FocusSignal } from './awayReporter';
+import { createAwayReporter, type FocusSignal } from './awayReporter';
+import { createFocusWatch, type FocusWatch } from './focusWatch';
+import { createSignalLog, type SignalLog } from './signalLog';
+import { useWindowGuard } from './useWindowGuard';
 import { createKeepAwake, type WakeLockApi } from './keepAwake';
 import { examErrorText, examTexts } from './i18n';
 import { ExamQuestion } from './ExamQuestion';
 import { isAnswered as isAnsweredQ, openCellsFor, saveOutcome, saveStatus, SAVE_WAIT_MAX_TRIES, SAVE_WAIT_RETRY_MS } from './examLogic';
-import { noBackStartPos, countAnswered, firstUnansweredPos, formatRemaining, navIndexes, progressFraction, remainingMs, stepNav, type Answer, type Answers, type ExamQ, type Lang } from './examLogic';
+import { nextOpenPos, ticketFlagged, ticketStartPos, countAnswered, formatRemaining, navIndexes, progressFraction, remainingMs, stepNav, type Answer, type Answers, type ExamQ, type Lang } from './examLogic';
 
 const RETRY_MS = 4000;
 
 /** Экран билета: все вопросы подряд, сверху таймер, счётчик и «Сдать». Каждый ответ сразу уходит на сервер. */
-export function ExamTicket({ code, lang, subject, deadline, questions: initialQuestions, initialAnswers, away, noBack = false, startPos = 0, studentName, onFinished, onAwayClosed }: {
+export function ExamTicket({ code, lang, subject, deadline, questions: initialQuestions, initialAnswers, away, noBack = false, startPos = 0, studentName, winEpoch = 0, burned: initialBurned, flagged = false, onFinished, onAwayClosed }: {
   code: string; lang: Lang; subject: string; deadline: string; questions: ExamQ[]; initialAnswers: Answers;
   /** Правило о выходах: включено ли и сколько уже израсходовано (нет — старый сервер, правила нет) */
   away?: AwayRules;
@@ -21,6 +24,12 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
   noBack?: boolean; startPos?: number;
   /** Имя ученика для водяного знака поверх билета */
   studentName?: string;
+  /** Номер замера окна с сервера: вырос — замеры начинаются заново (преподаватель вернул ученика в билет или сбросил замер) */
+  winEpoch?: number;
+  /** Вопросы, сгоревшие при выходе из билета (ответ на них не меняется) */
+  burned?: string[];
+  /** Нарушение уже было (по данным сервера): шапка билета красная с самого начала */
+  flagged?: boolean;
   onFinished: (r: { score: number; max: number }) => void;
   /** Правило о выходах закрыло билет: наверху перечитают состояние и покажут итог */
   onAwayClosed: () => void;
@@ -48,10 +57,16 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
   const [submitting, setSubmitting] = useState(false);
   const [now, setNow] = useState(Date.now());
   const nav = useMemo(() => navIndexes(questions), [questions]);
-  const [pos, setPos] = useState(() => (noBack ? noBackStartPos(navIndexes(questions), startPos) : firstUnansweredPos(questions, initialAnswers)));
+  const [pos, setPos] = useState(() => ticketStartPos(questions, initialAnswers, new Set(initialBurned ?? []), noBack, startPos));
   const [skipWarn, setSkipWarn] = useState(false); // «без возврата»: предупредили, что вопрос останется без ответа
+  // Правило о выходах: каждый выход сжигает вопрос, который был на экране, — ответ на него больше не меняется
+  const [burned, setBurned] = useState<ReadonlySet<string>>(() => new Set(initialBurned ?? []));
+  const [movedFrom, setMovedFrom] = useState<number | null>(null); // номер сгоревшего вопроса, с которого ушли
+  const curQRef = useRef<string | undefined>(undefined); // вопрос на экране: его запоминает уход
 
   const answersRef = useRef(answers);
+  const burnedRef = useRef(burned);
+  burnedRef.current = burned;
   const unsavedRef = useRef(unsaved);
   const ver = useRef<Record<string, number>>({});
   const flying = useRef(new Map<string, Promise<void>>()); // сохранения в полёте: сдача ждёт их
@@ -139,6 +154,7 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
 
   // deferred — набор числа: ответ учитывается сразу, на сервер уходит после паузы (или по blur)
   const onAnswer = (tqId: string, a: Answer, deferred = false) => {
+    if (burnedRef.current.has(tqId)) return; // вопрос сгорел: ответ не меняется
     const next = { ...answersRef.current, [tqId]: a };
     answersRef.current = next;
     setAnswers(next);
@@ -180,36 +196,6 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
     return () => clearInterval(t);
   }, [unsaved.size, send]);
 
-  // Полный экран на время билета (Telegram 8.0+; на компьютере и в старых версиях просто не включится), подтверждение
-  // при закрытии и без жеста «смахнуть вниз» — меньше случайных выходов. При переходе в полный экран страница может
-  // на миг потерять фокус: первые секунды такие сигналы уходом не считаем (quietUntil)
-  const quietUntil = useRef(0);
-  useEffect(() => {
-    const tg = tgApp();
-    const modern = (v: string) => { try { return tg?.isVersionAtLeast?.(v) === true; } catch { return false; } };
-    const safe = (fn: (() => void) | undefined) => { try { fn?.call(tg); } catch { /* в этой версии Telegram метода нет */ } };
-    const quiet = () => { quietUntil.current = Date.now() + 2500; };
-    const fs = modern('8.0');
-    if (fs) { quiet(); safe(tg?.requestFullscreen); tg?.onEvent?.('fullscreenChanged', quiet); }
-    if (modern('6.2')) safe(tg?.enableClosingConfirmation);
-    if (modern('7.7')) safe(tg?.disableVerticalSwipes);
-    return () => {
-      if (fs) { tg?.offEvent?.('fullscreenChanged', quiet); if (tg?.isFullscreen) safe(tg?.exitFullscreen); }
-      if (modern('6.2')) safe(tg?.disableClosingConfirmation);
-      if (modern('7.7')) safe(tg?.enableVerticalSwipes);
-    };
-  }, []);
-
-  // Сигнал связи: раз в 15 с и сразу после возвращения на страницу. Сервер считает разрывы между сигналами:
-  // долгий разрыв без записанного ухода — «не на связи» (нет интернета или страницу закрыли); ошибки не важны
-  useEffect(() => {
-    const ping = () => { if (!doneRef.current && document.visibilityState === 'visible') void apiPing(code).catch(() => undefined); };
-    ping();
-    const t = setInterval(ping, EXAM_PING_MS);
-    document.addEventListener('visibilitychange', ping);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', ping); };
-  }, [code]);
-
   // Экран не гаснет, пока идёт билет: иначе погасший экран засчитался бы как уход. Телефон снимает удержание сам, когда
   // страницу сворачивают, — после возвращения и при нажатии берём его заново. Где такой возможности нет, ничего не меняется
   useEffect(() => {
@@ -225,36 +211,82 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
     };
   }, []);
 
-  // Уход со страницы (свернули Telegram, другое окно или приложение поверх): сообщаем серверу, преподаватель видит это в таблице
+  // Журнал сигналов телефона (что сообщает страница: скрыта, без фокуса, размер окна, «заморозка»): уходит на сервер
+  // вместе с сигналом связи. На уходы и баллы не влияет — по нему видно, что на самом деле сообщает каждый телефон
+  const logRef = useRef<SignalLog | null>(null);
+  if (!logRef.current) logRef.current = createSignalLog();
+  const log = logRef.current;
+
+  // Уход со страницы: свернули Telegram, другое окно или приложение поверх, телефон «заморозил» страницу в фоне
+  // (focusWatch) или окно Telegram уменьшили (ниже). Сообщаем серверу, преподаватель видит это в таблице.
+  // Здесь же сигнал связи — раз в 15 с и сразу после возвращения: сервер считает разрывы между сигналами, долгий
+  // разрыв без записанного ухода — «не на связи» (нет интернета или страницу закрыли); ошибки не важны
   const [awayCount, setAwayCount] = useState(0);
   const [awayInfo, setAwayInfo] = useState<AwayRules | undefined>(away); // счётчики правила — с сервера
+  const [epoch, setEpoch] = useState(winEpoch); // номер замера окна: преподаватель может сбросить замер посреди билета
+  const watchRef = useRef<FocusWatch | null>(null);
   useEffect(() => {
-    const report = async (isAway: boolean, ms?: number) => {
-      const r = await apiFocus(code, isAway, ms);
+    const tg = tgApp();
+    // Сторож создаётся ниже, а первое сообщение серверу уходит уже во время его создания — поэтому через переменную
+    let watch: FocusWatch | null = null;
+    const ping = () => {
+      if (!watch || doneRef.current || document.visibilityState !== 'visible') return;
+      watch.tick();
+      // Страницу только что «разморозили»: сначала до сервера должен дойти пропущенный уход, иначе тот же разрыв
+      // он посчитает ещё и как «нет связи»
+      if (watch.pingHeld()) return;
+      const batch = log.take();
+      apiPing(code, batch).then(
+        (r) => { if (typeof r.winEpoch === 'number') setEpoch(r.winEpoch); },
+        () => { log.restore(batch); log.add('pf'); },
+      );
+    };
+    const report = async (isAway: boolean, ms?: number, q?: string) => {
+      const held = watch?.pingHeld() === true;
+      const r = await apiFocus(code, isAway, ms, q);
       if (r.away) setAwayInfo(r.away);
+      const got = r.burned;
+      if (got?.some((id) => !burnedRef.current.has(id))) setBurned((prev) => new Set([...prev, ...got]));
       // Третий выход или больше допустимого времени вне страницы: сервер закрыл билет — дальше ничего не шлём
       if (r.closed && !doneRef.current) { doneRef.current = true; onAwayClosedRef.current(); }
+      // Пропущенный уход дошёл — сигнал связи больше не ждёт
+      if (held && !isAway && ms != null) { watch?.release(); ping(); }
       return r;
     };
     const reporter = createAwayReporter(report, {
       isRetryable: (e) => !(e instanceof ExamApiError) || e.retryable,
+      question: () => curQRef.current, // вопрос на экране в момент ухода — при правиле о выходах он сгорит
     });
-    let flags = { ...NO_FOCUS_FLAGS, hidden: document.hidden };
-    if (isAway(flags)) reporter.leave(); else reporter.arrive();
-    const on = (s: FocusSignal) => () => {
-      // Переход в полный экран: кратковременная потеря фокуса — не уход
-      if ((s === 'hidden' || s === 'blur' || s === 'inactive') && Date.now() < quietUntil.current) return;
-      const was = isAway(flags);
-      flags = applyFocusSignal(flags, s);
-      // Страница снова видна и фокус уже у неё: отдельное событие focus приходит не во всех приложениях
-      if ((s === 'visible' || s === 'active') && document.hasFocus()) flags = applyFocusSignal(flags, 'focus');
-      const away = isAway(flags);
-      if (away && !was) reporter.leave();
-      else if (!away && was) { reporter.back(); setAwayCount(reporter.count); }
-    };
-    const onVisibility = () => on(document.hidden ? 'hidden' : 'visible')();
+    log.add('st', document.hidden ? 1 : 0, document.hasFocus() ? 1 : 0, tg?.isActive === false ? 0 : 1);
+    const w = createFocusWatch({
+      reporter, now: Date.now,
+      isHidden: () => document.hidden,
+      hasFocus: () => document.hasFocus(),
+      isInactive: () => tg?.isActive === false,
+      log: (c, ...n) => log.add(c, ...n),
+      onChange: () => setAwayCount(reporter.count),
+    });
+    watch = w;
+    watchRef.current = w;
+
+    const on = (sig: Exclude<FocusSignal, 'small' | 'full'>) => () => w.signal(sig);
+    const onVisibility = () => { w.signal(document.hidden ? 'hidden' : 'visible'); ping(); };
     const onHidden = on('hidden'), onBlur = on('blur'), onFocus = on('focus'), onTouch = on('touch');
     const onInactive = on('inactive'), onActive = on('active');
+    // Раз в секунду: заметить «заморозку» (между срабатываниями прошло намного больше секунды) и записать в журнал
+    // то, о чём телефон событием не сообщил (фокус и «Telegram на экране» читаем сами)
+    let hadFocus = document.hasFocus();
+    let wasActive = tg?.isActive;
+    const second = () => {
+      w.tick();
+      const f = document.hasFocus();
+      if (f !== hadFocus) { hadFocus = f; log.add('hf', f ? 1 : 0); }
+      const act = tg?.isActive;
+      if (act !== wasActive) { wasActive = act; if (typeof act === 'boolean') log.add('ia', act ? 1 : 0); }
+    };
+    ping();
+    const pingTimer = setInterval(ping, EXAM_PING_MS);
+    const secondTimer = setInterval(second, 1000);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onHidden);
     window.addEventListener('pageshow', onVisibility);
@@ -262,11 +294,15 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
     window.addEventListener('focus', onFocus);
     window.addEventListener('pointerdown', onTouch, true);
     window.addEventListener('keydown', onTouch, true);
-    const tg = tgApp();
     tg?.onEvent?.('deactivated', onInactive);
     tg?.onEvent?.('activated', onActive);
     return () => {
+      w.stop();
       reporter.stop();
+      watch = null;
+      watchRef.current = null;
+      clearInterval(pingTimer);
+      clearInterval(secondTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onHidden);
       window.removeEventListener('pageshow', onVisibility);
@@ -277,7 +313,38 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
       tg?.offEvent?.('deactivated', onInactive);
       tg?.offEvent?.('activated', onActive);
     };
-  }, [code]);
+  }, [code, log]);
+
+  // Окно Telegram стало меньше, чем было на этом же телефоне (плавающее окно, экран пополам): страница при этом
+  // «видна» и «в фокусе», других сигналов телефон не даёт. Это уход, и билет закрыт заставкой, пока окно не развернут
+  const winSmall = useWindowGuard(code, epoch, (m) => log.add('rs', m.w, m.h, m.angle ?? -1));
+  useEffect(() => { watchRef.current?.size(winSmall); }, [winSmall]);
+
+  // Полный экран на время билета (Telegram 8.0+; на компьютере и в старых версиях просто не включится), подтверждение
+  // при закрытии и без жеста «смахнуть вниз» — меньше случайных выходов. При переходе в полный экран страница может
+  // на миг потерять фокус: первые секунды такие сигналы уходом не считаем (watch.quiet)
+  const enterFullscreen = useCallback(() => {
+    const tg = tgApp();
+    try {
+      tg?.expand();
+      if (tg?.isVersionAtLeast?.('8.0') === true) { watchRef.current?.quiet(); tg.requestFullscreen?.(); }
+    } catch { /* в этой версии Telegram метода нет */ }
+  }, []);
+  useEffect(() => {
+    const tg = tgApp();
+    const modern = (v: string) => { try { return tg?.isVersionAtLeast?.(v) === true; } catch { return false; } };
+    const safe = (fn: (() => void) | undefined) => { try { fn?.call(tg); } catch { /* в этой версии Telegram метода нет */ } };
+    const onFullscreen = () => { watchRef.current?.quiet(); log.add('fs', tg?.isFullscreen ? 1 : 0); };
+    const fs = modern('8.0');
+    if (fs) { enterFullscreen(); tg?.onEvent?.('fullscreenChanged', onFullscreen); }
+    if (modern('6.2')) safe(tg?.enableClosingConfirmation);
+    if (modern('7.7')) safe(tg?.disableVerticalSwipes);
+    return () => {
+      if (fs) { tg?.offEvent?.('fullscreenChanged', onFullscreen); if (tg?.isFullscreen) safe(tg?.exitFullscreen); }
+      if (modern('6.2')) safe(tg?.disableClosingConfirmation);
+      if (modern('7.7')) safe(tg?.enableVerticalSwipes);
+    };
+  }, [enterFullscreen, log]);
 
   // Запрет копирования: выделение отключено стилями (.exam-nocopy), а копирование, вырезание, перетаскивание и меню
   // по долгому нажатию отменяются; каждая попытка уходит на сервер. Снимок экрана страница запретить не может
@@ -306,21 +373,42 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
 
   useEffect(() => { setSkipWarn(false); }, [pos]);
 
+  // Вопрос на экране сгорел (ученик выходил из билета) — переходим к следующему несгоревшему и говорим, какой закрыт.
+  // Только когда список сгоревших изменился: открыть сгоревший вопрос самому (полоса номеров) можно — посмотреть ответ
+  const latest = useRef({ pos, nav, questions });
+  latest.current = { pos, nav, questions };
+  const seenBurned = useRef(burned);
+  useEffect(() => {
+    if (seenBurned.current === burned) return;
+    seenBurned.current = burned;
+    const { pos: p, nav: n, questions: qs } = latest.current;
+    const cur = qs[n[p]];
+    if (!cur || !burned.has(cur.tqId)) return;
+    const next = nextOpenPos(n, qs, burned, p, noBack);
+    if (next === p) return;
+    setMovedFrom(p + 1);
+    if (!noBack) { setPos(next); return; }
+    void loadQuestionRef.current(n[next]).then((ok) => { if (ok) setPos(next); });
+  }, [burned, noBack]);
+  // Ученик сам перешёл к другому вопросу — сообщение о сгоревшем больше не нужно
+  const goTo = (p: number) => { setMovedFrom(null); setPos(p); };
+
   // «Далее». Без возврата к вопросам: сначала дожидаемся сохранения ответа (потом сервер его уже не примет),
   // о вопросе без ответа предупреждаем один раз, затем сообщаем серверу новый номер вопроса
   const goNext = async () => {
     if (pos >= nav.length - 1) { setConfirm(true); return; }
     const nextPos = stepNav(nav.length, pos, 1);
-    if (!noBack) { setPos(nextPos); return; }
+    if (!noBack) { goTo(nextPos); return; }
     const cur = questions[nav[pos]];
     if (timers.current.has(cur.tqId)) { clearTimeout(timers.current.get(cur.tqId)); timers.current.delete(cur.tqId); void send(cur.tqId); }
     if (unsavedRef.current.has(cur.tqId)) {
       await Promise.race([flying.current.get(cur.tqId) ?? send(cur.tqId), new Promise((r) => setTimeout(r, 3000))]);
       if (unsavedRef.current.has(cur.tqId)) { setNotice(tRef.current.noBackUnsaved); return; }
     }
-    if (!isAnsweredQ(cur.snapshot.type, answersRef.current[cur.tqId]) && !skipWarn) { setSkipWarn(true); return; }
+    // Сгоревший вопрос без ответа — предупреждать не о чем: ответить на него уже нельзя
+    if (!isAnsweredQ(cur.snapshot.type, answersRef.current[cur.tqId]) && !skipWarn && !burned.has(cur.tqId)) { setSkipWarn(true); return; }
     // Следующего вопроса на телефоне ещё нет: его отдаёт сервер вместе с новым номером
-    if (await loadQuestion(nav[nextPos])) setPos(nextPos);
+    if (await loadQuestion(nav[nextPos])) goTo(nextPos);
   };
 
   // «Без возврата»: получить с сервера вопрос с номером index (и сообщить, что ученик до него дошёл)
@@ -340,14 +428,20 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
       return false;
     } finally { loading.current = false; }
   };
+  const loadQuestionRef = useRef(loadQuestion);
+  loadQuestionRef.current = loadQuestion;
 
   const qi = nav[pos];
   const q = qi === undefined ? undefined : questions[qi];
+  curQRef.current = q?.tqId;
+  const qBurned = q ? burned.has(q.tqId) : false;
+  // Шапка краснеет после первого нарушения и остаётся красной до конца: преподаватель видит это издалека
+  const barFlagged = ticketFlagged({ flagged, away: awayCount, copies: copyCount, burned: burned.size });
   const last = pos >= nav.length - 1;
   const unanswered = total - answered;
   return (
     <div className="exam-app exam-nocopy" style={{ paddingBottom: 100 }}>
-      <div className="exam-bar" style={{ flexWrap: 'wrap' }}>
+      <div className={`exam-bar${barFlagged ? ' flagged' : ''}`} style={{ flexWrap: 'wrap' }}>
         <span className={`timer${left < 60_000 ? ' low' : ''}`}>{formatRemaining(left)}</span>
         <span className="count">
           {t.progress(pos + 1, total, answered)}
@@ -362,14 +456,15 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
           {nav.map((idx, p) => (
             <button
               key={questions[idx].tqId} id={`strip-${p}`} type="button" aria-label={t.questionAria(p + 1)}
-              className={`${p === pos ? 'cur ' : ''}${isAnsweredQ(questions[idx].snapshot.type, answers[questions[idx].tqId]) ? 'done' : ''}`}
-              disabled={noBack && p !== pos} onClick={() => setPos(p)}
+              className={`${p === pos ? 'cur ' : ''}${isAnsweredQ(questions[idx].snapshot.type, answers[questions[idx].tqId]) ? 'done ' : ''}${burned.has(questions[idx].tqId) ? 'burned' : ''}`}
+              disabled={noBack && p !== pos} onClick={() => goTo(p)}
             >{p + 1}</button>
           ))}
         </div>
       </div>
 
       {notice && <div className="exam-card lost">{notice}</div>}
+      {movedFrom !== null && !qBurned && <div className="exam-card lost" role="status">{t.burnedMoved(movedFrom)}</div>}
       {awayInfo?.strict ? (
         <div className={`exam-card exam-rule${awayInfo.count > 0 || awayInfo.ms > 0 ? ' lost' : ''}`} role="status">
           <b>{t.awayRule(awayInfo.maxCount, Math.round(awayInfo.maxMs / 1000))}</b>
@@ -389,21 +484,33 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
           <button type="button" className="exam-btn small" style={{ marginTop: 10 }} onClick={() => void loadQuestion(qi)}>{t.loadQuestion}</button>
         </div>
       ) : q && (
-        <ExamQuestion
-          key={q.tqId} snap={q.snapshot} n={pos + 1} lang={lang} prevPassageId={null}
-          answer={answers[q.tqId]} saveState={saveStatus(q.tqId, unsaved, failed, saved)} onAnswer={(a, d) => onAnswer(q.tqId, a, d)}
-          onEnter={() => void goNext()}
-          openCells={openCellsFor(subject)} aiNotice
-        />
+        <div className={qBurned ? 'exam-burned' : undefined}>
+          {qBurned && <div className="exam-card lost" role="status">{t.burnedHere}</div>}
+          <ExamQuestion
+            key={q.tqId} snap={q.snapshot} n={pos + 1} lang={lang} prevPassageId={null}
+            answer={answers[q.tqId]} saveState={saveStatus(q.tqId, unsaved, failed, saved)} onAnswer={(a, d) => onAnswer(q.tqId, a, d)}
+            onEnter={() => void goNext()}
+            openCells={openCellsFor(subject)} aiNotice
+          />
+        </div>
       )}
 
       <div className="exam-nav">
-        {!noBack && <button type="button" className="exam-btn ghost" disabled={pos === 0} onClick={() => setPos(stepNav(nav.length, pos, -1))}>{t.back}</button>}
+        {!noBack && <button type="button" className="exam-btn ghost" disabled={pos === 0} onClick={() => goTo(stepNav(nav.length, pos, -1))}>{t.back}</button>}
         <button type="button" className={noBack ? 'exam-btn full' : 'exam-btn'} disabled={submitting} onClick={() => void goNext()}>{last ? t.submit : t.next}</button>
       </div>
 
       {/* Имя ученика поверх билета: снимок экрана показывает, чей он */}
       <div className="exam-wm" aria-hidden="true" style={{ backgroundImage: watermarkImage(watermarkText(studentName, code)) }} />
+
+      {/* Окно Telegram уменьшено: билет закрыт сплошной заставкой, пока его не развернут (в это время идёт уход) */}
+      {winSmall && (
+        <div className="exam-block" role="alertdialog" aria-modal="true" aria-label={t.winSmallTitle}>
+          <b>{t.winSmallTitle}</b>
+          <div className="hint">{t.winSmallText}</div>
+          <button type="button" className="exam-btn" onClick={enterFullscreen}>{t.winSmallButton}</button>
+        </div>
+      )}
 
       {confirm && (
         <div className="exam-modal" onClick={() => !submitting && setConfirm(false)}>

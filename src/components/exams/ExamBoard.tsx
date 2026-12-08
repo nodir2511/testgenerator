@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, DoorClosed, DoorOpen, Loader2, Lock, Presentation, Send, Smartphone, Undo2 } from 'lucide-react';
+import { BarChart3, ChevronDown, DoorClosed, DoorOpen, Loader2, Lock, Maximize2, Presentation, Send, Smartphone, Undo2 } from 'lucide-react';
 import { examScreenPath } from '../../lib/examScreen';
 import { ExamExcelButton } from './ExamExcelButton';
 import { SessionLobby } from './SessionLobby';
 import { QuestionStats } from './QuestionStats';
-import { callExamTeacher, NotLinkedError, sendReview, closeExamLink, reopenAttempt, resetAttemptDevice, setLinkLate, EXAM_LINKS_KEY, examAttemptsKey, examAttemptsFullKey, fetchAttempts, type ExamLinkRow } from '../../lib/examLinks';
-import { awayToastText, copyToastText, deviceToastText, lateToggleLabel, linkState, mapAttemptRow, newAwayNames, newCopyNames, newDeviceNames, reviewConfirmText, reviewResultText, reviewSendState } from '../../lib/examView';
+import { callExamTeacher, NotLinkedError, sendReview, closeExamLink, reopenAttempt, resetAttemptDevice, resetAttemptWindow, setLinkLate, EXAM_LINKS_KEY, examAttemptsKey, examAttemptsFullKey, fetchAttempts, type ExamLinkRow } from '../../lib/examLinks';
+import { awayToastText, copyToastText, deviceToastText, FAST_HINT, fastFinishIds, lateToggleLabel, linkState, mapAttemptRow, newAwayNames, newCopyNames, newDeviceNames, reviewConfirmText, reviewResultText, reviewSendState, rowAlerts, rowTone, splitAttention, WIN_RESET_HINT, type AttemptRowView } from '../../lib/examView';
 import { confirmAction } from '../../lib/confirm';
 import { notifyError, notifyInfo, notifySuccess } from '../../lib/errors';
 import { Button } from '../ui';
@@ -20,6 +20,8 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   const queryClient = useQueryClient();
   const [now, setNow] = useState(() => Date.now());
   const [showStats, setShowStats] = useState(false);
+  // На телефоне кнопки запуска свёрнуты в одну строку «Действия с запуском»: первым на экране идёт список учеников
+  const [showActions, setShowActions] = useState(false);
 
   const state = linkState(link, now);
   const waiting = state === 'waiting';
@@ -34,7 +36,9 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   });
   useEffect(() => { setNow(Date.now()); }, [data]);
 
-  const rows = (data ?? []).map((a) => mapAttemptRow(a, now, link));
+  // Кто сдал подозрительно быстро — считается по всем попыткам запуска сразу
+  const fast = useMemo(() => fastFinishIds(data ?? [], link.session_start_at), [data, link.session_start_at]);
+  const rows = (data ?? []).map((a) => mapAttemptRow(a, now, link, fast));
 
   // Остаток времени у идущих пересчитывается без запроса к базе; пока кто-то не на странице — каждую секунду (идёт счёт «0:14»)
   const someoneAway = rows.some((r) => r.awayNow || r.offlineNow);
@@ -79,6 +83,16 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
       queryClient.invalidateQueries({ queryKey: examAttemptsKey(link.code) });
     },
     onError: (e) => notifyError(e, 'Не удалось разрешить другое устройство'),
+  });
+
+  // Сбросить замер окна: страница ученика ошибочно считает окно уменьшенным и закрыла билет заставкой
+  const resetWindow = useMutation({
+    mutationFn: (attemptId: string) => resetAttemptWindow(attemptId),
+    onSuccess: () => {
+      notifySuccess('Замер окна сброшен: билет откроется у ученика в течение 15 секунд');
+      queryClient.invalidateQueries({ queryKey: examAttemptsKey(link.code) });
+    },
+    onError: (e) => notifyError(e, 'Не удалось сбросить замер окна'),
   });
 
   // Вход опоздавших: закрыть после начала или впустить снова
@@ -154,11 +168,73 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
     close.mutate();
   });
 
+  // Кнопки одного ученика — одни и те же в карточке (телефон, wide: во всю ширину и с полной подписью) и в таблице
+  const reopenBtn = (r: AttemptRowView, wide = false) => r.canReopen && (
+    <Button variant="secondary" size="sm" icon={Undo2} className={wide ? 'w-full' : undefined} loading={reopen.isPending && reopen.variables === r.id} disabled={reopen.isPending} title="Ответы сохранятся, счёт выходов для правила начнётся заново" onClick={() => reopen.mutate(r.id)}>Вернуть в билет</Button>
+  );
+  const deviceBtn = (r: AttemptRowView, wide = false) => r.canResetDevice && (
+    <Button variant="secondary" size="sm" icon={Smartphone} className={wide ? 'w-full' : undefined} loading={resetDevice.isPending && resetDevice.variables === r.id} disabled={resetDevice.isPending} title="Привязка к прежнему устройству снимется: билет привяжется к тому, с которого ученик откроет его следующим. Ответы сохранятся" onClick={() => resetDevice.mutate(r.id)}>{wide ? 'Разрешить другое устройство' : 'Разрешить'}</Button>
+  );
+  const windowBtn = (r: AttemptRowView, wide = false) => r.canResetWindow && (
+    <Button variant="secondary" size="sm" icon={Maximize2} className={wide ? 'w-full' : undefined} loading={resetWindow.isPending && resetWindow.variables === r.id} disabled={resetWindow.isPending} title={WIN_RESET_HINT} onClick={() => resetWindow.mutate(r.id)}>{wide ? 'Сбросить замер окна' : 'Сбросить замер'}</Button>
+  );
+
+  // Карточка ученика для телефона: имя, состояние и только те замечания, которые есть
+  const card = (r: AttemptRowView) => {
+    const tone = rowTone(r);
+    const alerts = rowAlerts(r);
+    return (
+      <li key={r.id} className={`relative pl-4 pr-3 py-3 ${tone === 'now' ? 'bg-rose-50' : ''}`}>
+        {/* Полоска слева — отдельным элементом: цвет рамки у строк списка перебивает разделитель divide-* */}
+        {tone !== 'calm' && <span aria-hidden className={`absolute inset-y-0 left-0 w-1 ${tone === 'now' ? 'bg-rose-500' : 'bg-amber-400'}`} />}
+        <div className="flex items-baseline justify-between gap-3">
+          <div className="min-w-0 font-semibold text-slate-900 break-words">{r.name}</div>
+          {r.variant && <div className="shrink-0 text-sm text-slate-600">вариант {r.variant}</div>}
+        </div>
+        {r.account && <div className="text-sm text-slate-500 truncate">{r.account}</div>}
+        <div className="mt-1 text-sm">
+          {r.status === 'finished' ? (
+            <span className="text-slate-600">
+              <span className="font-semibold text-slate-900">{r.score}</span>
+              {r.finishedAt && ` · ${fmtTime(r.finishedAt)}`}{r.took && ` · ${r.took}`}
+              {r.fast && <span className="ml-2 font-semibold text-amber-700">быстро</span>}
+            </span>
+          ) : (
+            <span className={r.status === 'running' ? 'text-indigo-700' : r.status === 'not_started' ? 'text-slate-500' : 'text-amber-700'}>{r.note}</span>
+          )}
+        </div>
+        {alerts.length > 0 && (
+          <dl className="mt-1.5 space-y-0.5 text-sm">
+            {alerts.map((a) => (
+              <div key={a.key} className="flex gap-2">
+                <dt className="shrink-0 w-24 text-slate-500">{a.label}</dt>
+                <dd className={a.now ? 'min-w-0 font-semibold text-rose-700' : 'min-w-0 text-amber-700'}>{a.text}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+        {(r.canReopen || r.canResetDevice || r.canResetWindow) && (
+          <div className="mt-2 space-y-2">
+            {reopenBtn(r, true)}
+            {deviceBtn(r, true)}
+            {windowBtn(r, true)}
+            {r.canResetWindow && <p className="text-xs text-slate-500">Сбрасывайте, когда окно у ученика уже на весь экран, а билет всё ещё закрыт заставкой.</p>}
+          </div>
+        )}
+      </li>
+    );
+  };
+  // На телефоне те, кто прямо сейчас не в билете, идут первыми: не нужно листать весь класс
+  const attention = splitAttention(rows);
+
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-slate-600">{waiting ? 'Ждём учеников: начните, когда все придут.' : open ? 'Таблица обновляется сама.' : 'Запуск закрыт.'}</p>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+        <p className="text-sm text-slate-600">{waiting ? 'Ждём учеников: начните, когда все придут.' : open ? 'Список обновляется сам.' : 'Запуск закрыт.'}</p>
+        <Button variant="secondary" size="sm" className="w-full sm:hidden" aria-expanded={showActions} onClick={() => setShowActions((v) => !v)}>
+          Действия с запуском<ChevronDown className={`w-4 h-4 transition-transform ${showActions ? 'rotate-180' : ''}`} />
+        </Button>
+        <div className={`${showActions ? 'flex' : 'hidden'} flex-col gap-2 sm:flex sm:flex-row sm:flex-wrap sm:items-center`}>
           {open && (
             <Button
               variant="secondary" size="sm" icon={Presentation} title="Откроется в новой вкладке: QR-код, список вошедших, таймер и кто ушёл со страницы"
@@ -178,7 +254,7 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
           {open && <Button variant="danger-soft" size="sm" icon={Lock} loading={close.isPending} onClick={onClose}>Закрыть</Button>}
         </div>
       </div>
-      {!review.enabled && review.hint && !isLoading && <p className="text-xs text-slate-500">{review.hint}</p>}
+      {!review.enabled && review.hint && !isLoading && <p className={`text-xs text-slate-500 ${showActions ? '' : 'hidden sm:block'}`}>{review.hint}</p>}
       {showStats && <QuestionStats code={link.code} batchId={link.batch_id} sessionStartAt={link.session_start_at} />}
 
       {waiting ? (
@@ -188,52 +264,67 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
       ) : rows.length === 0 ? (
         <p className="text-sm text-slate-500 py-4">Пока никто не начал. Ученики появятся здесь, как только откроют ссылку и нажмут «Войти в билет».</p>
       ) : (
-        <div className="overflow-x-auto -mx-1">
+        <>
+        {/* Телефон и планшет: карточки (таблице из девяти столбцов нужна ширина от 900 px). Сначала те, кто сейчас не в билете */}
+        <div className="lg:hidden space-y-2">
+          {attention.now.length > 0 && (
+            <>
+              <div className="text-sm font-semibold text-rose-700">Сейчас не в билете: {attention.now.length}</div>
+              <ul className="rounded-lg border border-rose-200 divide-y divide-rose-200 overflow-hidden">{attention.now.map(card)}</ul>
+              {attention.rest.length > 0 && <div className="pt-1 text-sm font-semibold text-slate-600">Остальные: {attention.rest.length}</div>}
+            </>
+          )}
+          {attention.rest.length > 0 && <ul className="rounded-lg border border-slate-200 divide-y divide-slate-100 overflow-hidden">{attention.rest.map(card)}</ul>}
+        </div>
+        <div className="hidden lg:block overflow-x-auto -mx-1.5">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs uppercase tracking-wide text-slate-500 border-b border-slate-200">
-                <th className="px-2 py-2 font-semibold">Имя</th>
-                <th className="px-2 py-2 font-semibold">Аккаунт</th>
-                <th className="px-2 py-2 font-semibold">Вариант</th>
-                <th className="px-2 py-2 font-semibold">Уходил</th>
-                <th className="px-2 py-2 font-semibold" title="Попытки скопировать текст билета: копирование, вырезание, меню по долгому нажатию">Копировал</th>
-                <th className="px-2 py-2 font-semibold" title="Страница билета подаёт сигнал раз в 15 секунд. Долгий разрыв без ухода со страницы — нет интернета или билет закрыли">Связь</th>
-                <th className="px-2 py-2 font-semibold" title="Билет привязан к устройству, на котором его открыли первым">Устройство</th>
-                <th className="px-2 py-2 font-semibold">Баллы</th>
-                <th className="px-2 py-2 font-semibold">Сдал</th>
+                <th className="px-1.5 py-2 font-semibold">Имя</th>
+                <th className="px-1.5 py-2 font-semibold">Аккаунт</th>
+                <th className="px-1.5 py-2 font-semibold">Вариант</th>
+                <th className="px-1.5 py-2 font-semibold">Уходил</th>
+                <th className="px-1.5 py-2 font-semibold" title="Попытки скопировать текст билета: копирование, вырезание, меню по долгому нажатию">Копировал</th>
+                <th className="px-1.5 py-2 font-semibold" title="Страница билета подаёт сигнал раз в 15 секунд. Долгий разрыв без ухода со страницы — нет интернета или билет закрыли">Связь</th>
+                <th className="px-1.5 py-2 font-semibold" title="Билет привязан к устройству, на котором его открыли первым. Здесь же отметка, если окно Telegram у ученика уменьшено или меньше экрана телефона">Устройство</th>
+                <th className="px-1.5 py-2 font-semibold">Баллы</th>
+                <th className="px-1.5 py-2 font-semibold" title="Когда сдал и сколько писал билет">Сдал</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} className="border-b border-slate-100 last:border-0">
-                  <td className="px-2 py-2.5 font-semibold text-slate-900">{r.name}</td>
-                  <td className="px-2 py-2.5 text-slate-600">{r.account}</td>
-                  <td className="px-2 py-2.5 text-slate-700">{r.variant}</td>
-                  <td className={r.awayNow ? 'px-2 py-2.5 font-semibold text-rose-700' : r.away ? 'px-2 py-2.5 text-amber-700' : 'px-2 py-2.5 text-slate-400'}>{r.away || '—'}
-                    {r.canReopen && (
-                      <Button variant="secondary" size="sm" icon={Undo2} className="ml-2" loading={reopen.isPending && reopen.variables === r.id} disabled={reopen.isPending} title="Ответы сохранятся, счёт выходов для правила начнётся заново" onClick={() => reopen.mutate(r.id)}>Вернуть в билет</Button>
-                    )}
+                  <td className="px-1.5 py-2.5 font-semibold text-slate-900">{r.name}</td>
+                  <td className="px-1.5 py-2.5 text-slate-600">{r.account}</td>
+                  <td className="px-1.5 py-2.5 text-slate-700">{r.variant}</td>
+                  <td className={r.awayNow ? 'px-1.5 py-2.5 font-semibold text-rose-700' : r.away ? 'px-1.5 py-2.5 text-amber-700' : 'px-1.5 py-2.5 text-slate-400'}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{r.away || '—'}</span>{reopenBtn(r)}</div>
                   </td>
-                  <td className={r.copy ? 'px-2 py-2.5 text-amber-700' : 'px-2 py-2.5 text-slate-400'}>{r.copy || '—'}</td>
-                  <td className={r.offlineNow ? 'px-2 py-2.5 font-semibold text-rose-700' : r.offline ? 'px-2 py-2.5 text-amber-700' : 'px-2 py-2.5 text-slate-400'}>{r.offline || '—'}</td>
-                  <td className={r.device ? 'px-2 py-2.5 text-amber-700' : 'px-2 py-2.5 text-slate-400'}>{r.device || '—'}
-                    {r.canResetDevice && (
-                      <Button variant="secondary" size="sm" icon={Smartphone} className="ml-2" loading={resetDevice.isPending && resetDevice.variables === r.id} disabled={resetDevice.isPending} title="Привязка к прежнему устройству снимется: билет привяжется к тому, с которого ученик откроет его следующим. Ответы сохранятся" onClick={() => resetDevice.mutate(r.id)}>Разрешить</Button>
-                    )}
+                  <td className={r.copy ? 'px-1.5 py-2.5 text-amber-700' : 'px-1.5 py-2.5 text-slate-400'}>{r.copy || '—'}</td>
+                  <td className={r.offlineNow ? 'px-1.5 py-2.5 font-semibold text-rose-700' : r.offline ? 'px-1.5 py-2.5 text-amber-700' : 'px-1.5 py-2.5 text-slate-400'}>{r.offline || '—'}</td>
+                  <td className={r.device ? 'px-1.5 py-2.5 text-amber-700' : 'px-1.5 py-2.5 text-slate-400'}>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{r.device || '—'}</span>{deviceBtn(r)}{windowBtn(r)}</div>
                   </td>
                   {r.status === 'finished' ? (
                     <>
-                      <td className="px-2 py-2.5 font-semibold text-slate-900 whitespace-nowrap">{r.score}</td>
-                      <td className="px-2 py-2.5 text-slate-600 whitespace-nowrap">{fmtTime(r.finishedAt)}</td>
+                      <td className="px-1.5 py-2.5 font-semibold text-slate-900 whitespace-nowrap">{r.score}</td>
+                      {/* Время и срок — одной строкой; отметка «быстро» на узком экране уходит под них и не раздвигает таблицу */}
+                      <td className="px-1.5 py-2.5 text-slate-600">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="whitespace-nowrap">{fmtTime(r.finishedAt)}{r.took && <span className="text-slate-500"> · {r.took}</span>}</span>
+                          {r.fast && <span className="whitespace-nowrap font-semibold text-amber-700" title={FAST_HINT}>быстро</span>}
+                        </div>
+                      </td>
                     </>
                   ) : (
-                    <td colSpan={2} className={r.status === 'running' ? 'px-2 py-2.5 text-indigo-700' : r.status === 'not_started' ? 'px-2 py-2.5 text-slate-500' : 'px-2 py-2.5 text-amber-700'}>{r.note}</td>
+                    <td colSpan={2} className={r.status === 'running' ? 'px-1.5 py-2.5 text-indigo-700 whitespace-nowrap' : r.status === 'not_started' ? 'px-1.5 py-2.5 text-slate-500' : 'px-1.5 py-2.5 text-amber-700'}>{r.note}</td>
                   )}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );

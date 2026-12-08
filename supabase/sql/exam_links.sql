@@ -105,6 +105,26 @@ alter table public.exam_attempts add column if not exists seen_away_ms bigint no
 alter table public.exam_attempts add column if not exists offline_count int not null default 0;
 alter table public.exam_attempts add column if not exists offline_ms bigint not null default 0;
 
+-- Окно и сигналы страницы билета (декабрь 2026).
+-- client_info — последний замер окна Telegram с телефона ученика: w, h — область страницы; sw, sh, dpr — экран;
+--   a — поворот; fs — полный экран Telegram; s = 1 — окно меньше, чем было (плавающее окно, экран пополам: страница
+--   засчитывает это уходом, как сворачивание); mw, mh — наибольший размер в этой ориентации. Пишет tg-exam (cleanWin),
+--   когда замер изменился; преподаватель видит по нему «окно уменьшено» и «окно меньше экрана».
+-- signals — журнал сигналов страницы (скрыта, без фокуса, размер окна, «заморозка»): записи [время телефона, имя, числа…],
+--   последние 600; пишет только exam_attempt_signals. Нужен, чтобы разобрать, что сообщает каждый телефон; на уходы
+--   и баллы не влияет, на сайте не показывается.
+-- win_epoch — номер замера окна: страница сравнивает окно с наибольшим размером, который видела при этом номере.
+--   Растёт, когда преподаватель возвращает ученика в билет (exam_attempt_reopen) или сбрасывает замер кнопкой
+--   (exam_attempt_win_reset): страница узнаёт новый номер из ответа на сигнал связи и начинает замер заново —
+--   так снимается ошибочное «окно уменьшено».
+alter table public.exam_attempts add column if not exists client_info jsonb;
+alter table public.exam_attempts add column if not exists signals jsonb;
+alter table public.exam_attempts add column if not exists win_epoch int not null default 0;
+-- burned — вопросы, «сгоревшие» при выходе из билета (id мест в билете). Правило о выходах включено: каждый выход
+--   закрывает вопрос, который был на экране (exam_attempt_burn, вызывает tg-exam); ответ на него остаётся каким был,
+--   exam_attempt_save его больше не меняет. «Вернуть в билет» сгоревшие вопросы не открывает.
+alter table public.exam_attempts add column if not exists burned jsonb not null default '[]'::jsonb;
+
 create index if not exists exam_links_batch_idx on public.exam_links (batch_id);
 create index if not exists exam_links_created_by_idx on public.exam_links (created_by);
 create index if not exists exam_attempts_ticket_idx on public.exam_attempts (ticket_id);
@@ -213,6 +233,7 @@ begin
    where a.id = p_attempt_id
      and l.code = a.code
      and a.finished_at is null
+     and not (a.burned ? p_tq_id) -- вопрос сгорел при выходе из билета
      and l.session_start_at is not null
      and now() >= l.session_start_at
      and now() < l.session_start_at + make_interval(mins => l.duration_min)
@@ -220,6 +241,36 @@ begin
      and l.closes_at > now();
   get diagnostics n = row_count;
   return n > 0;
+end;
+$$;
+
+-- Выход из билета сжигает вопрос (правило о выходах включено; решает tg-exam — burnTarget в _shared/exam.ts):
+-- id места в билете дописывается в burned, если его там ещё нет. Только пока попытка идёт (как exam_attempt_save).
+-- Возвращает список сгоревших вопросов; null — попытка не идёт (ничего не изменено).
+create or replace function public.exam_attempt_burn(p_attempt_id uuid, p_tq_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r jsonb;
+begin
+  update public.exam_attempts a
+     set burned = case when a.burned ? p_tq_id or jsonb_array_length(a.burned) >= 500 then a.burned
+                       else a.burned || jsonb_build_array(p_tq_id) end
+    from public.exam_links l
+   where a.id = p_attempt_id
+     and l.code = a.code
+     and a.finished_at is null
+     and p_tq_id is not null
+     and l.session_start_at is not null
+     and now() >= l.session_start_at
+     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and l.closed_at is null
+     and l.closes_at > now()
+  returning a.burned into r;
+  return r;
 end;
 $$;
 
@@ -409,7 +460,7 @@ $$;
 
 -- Вернуть в билет ученика, которого закрыло правило о выходах (ложное срабатывание: звонок, шторка уведомлений):
 -- автор запуска или главный админ, и только пока сессия идёт. Ответы остаются, балл стирается (посчитается при сдаче),
--- счётчики выходов видны как были, но правило начинает счёт заново (away_base_*).
+-- счётчики выходов видны как были, но правило начинает счёт заново (away_base_*), замер окна — тоже (win_epoch).
 create or replace function public.exam_attempt_reopen(p_attempt_id uuid)
 returns void
 language plpgsql
@@ -436,7 +487,35 @@ begin
   update public.exam_attempts
      set finished_at = null, score = null, max_score = null, away_closed_at = null, away_since = null,
          away_base_count = away_count, away_base_ms = away_ms,
+         win_epoch = win_epoch + 1,
          last_seen_at = null -- пока билет был закрыт, сигналов не было: это не «нет связи»
+   where id = p_attempt_id;
+end;
+$$;
+
+-- Сбросить замер окна у идущей попытки (страница ошибочно считает окно уменьшенным и закрыла билет заставкой):
+-- автор запуска или главный админ. Номер замера растёт — страница ученика узнаёт его из ответа на сигнал связи
+-- (до 15 секунд) и начинает замер заново с того размера, который есть сейчас; отметка «уменьшено» снимается сразу.
+create or replace function public.exam_attempt_win_reset(p_attempt_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  a public.exam_attempts;
+  l public.exam_links;
+begin
+  select * into a from public.exam_attempts where id = p_attempt_id for update;
+  if not found then raise exception 'Попытка не найдена'; end if;
+  select * into l from public.exam_links where code = a.code for share;
+  if l.created_by is distinct from auth.uid() and not public.is_owner() then
+    raise exception 'Сбросить замер окна может только автор запуска';
+  end if;
+  if a.finished_at is not null then raise exception 'Билет уже сдан'; end if;
+  update public.exam_attempts
+     set win_epoch = win_epoch + 1,
+         client_info = case when jsonb_typeof(client_info) = 'object' then client_info || '{"s":0}'::jsonb else client_info end
    where id = p_attempt_id;
 end;
 $$;
@@ -597,6 +676,29 @@ begin
 end;
 $$;
 
+-- Журнал сигналов страницы билета (вызывает только tg-exam сервисным ключом, вместе с сигналом связи): записи
+-- дописываются в конец, хранятся последние 600. Не массив и сданная попытка — ничего не пишется.
+create or replace function public.exam_attempt_signals(p_attempt_id uuid, p_events jsonb)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public.exam_attempts a
+     set signals = (
+       select coalesce(jsonb_agg(t.e order by t.i), '[]'::jsonb)
+         from (
+           select x.e, x.i
+             from jsonb_array_elements(coalesce(a.signals, '[]'::jsonb) || p_events) with ordinality as x(e, i)
+            order by x.i desc
+            limit 600
+         ) t
+     )
+   where a.id = p_attempt_id
+     and a.finished_at is null
+     and jsonb_typeof(p_events) = 'array';
+$$;
+
 -- Впускать ли новых учеников после начала сессии: автор запуска или главный админ, пока запуск открыт.
 create or replace function public.exam_link_set_late(p_code text, p_no_late boolean)
 returns public.exam_links
@@ -622,6 +724,8 @@ revoke all on function public.exam_attempt_device(uuid, text, boolean) from publ
 grant execute on function public.exam_attempt_device(uuid, text, boolean) to service_role;
 revoke all on function public.exam_attempt_ping(uuid, bigint) from public, anon, authenticated;
 grant execute on function public.exam_attempt_ping(uuid, bigint) to service_role;
+revoke all on function public.exam_attempt_signals(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.exam_attempt_signals(uuid, jsonb) to service_role;
 revoke all on function public.exam_attempt_device_reset(uuid) from public, anon;
 grant execute on function public.exam_attempt_device_reset(uuid) to authenticated;
 revoke all on function public.exam_link_set_late(text, boolean) from public, anon;
@@ -640,6 +744,10 @@ revoke all on function public.exam_attempt_advance(uuid, int) from public, anon,
 grant execute on function public.exam_attempt_advance(uuid, int) to service_role;
 revoke all on function public.exam_attempt_reopen(uuid) from public, anon;
 grant execute on function public.exam_attempt_reopen(uuid) to authenticated;
+revoke all on function public.exam_attempt_burn(uuid, text) from public, anon, authenticated;
+grant execute on function public.exam_attempt_burn(uuid, text) to service_role;
+revoke all on function public.exam_attempt_win_reset(uuid) from public, anon;
+grant execute on function public.exam_attempt_win_reset(uuid) to authenticated;
 
 revoke all on function public.exam_link_create(uuid) from public, anon;
 grant execute on function public.exam_link_create(uuid) to authenticated;

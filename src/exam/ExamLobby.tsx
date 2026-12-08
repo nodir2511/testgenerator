@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
+import { EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
 import { apiOpen, getServerOffset, isBlockedError, type LobbyResponse, type OpenResponse } from './api';
 import { lobbyMinutesText, lobbyView, lobbyWaitText } from './examLogic';
 import { examTexts } from './i18n';
+import { LobbyScreen } from './LobbyScreen';
+import { useWindowGuard } from './useWindowGuard';
 
 const FAST_POLL_MS = 500; // цифры дошли до нуля, а сервер ещё отвечает «отсчёт»
 
-/** Зал ожидания: крупный номер варианта, опрос сервера; после «Начать» — «Скоро начнём…», затем отсчёт 3-2-1 по серверному времени. Когда сервер отдал билет (или закрыл), передаёт ответ наверх. */
+/** Зал ожидания: опрос сервера; после «Начать» — «Скоро начнём…», затем отсчёт 3-2-1 по серверному времени. Когда сервер отдал билет (или закрыл), передаёт ответ наверх. Что на экране — LobbyScreen: огромный номер варианта, предупреждение только при нарушении. */
 export function ExamLobby({ code, initial, onLeave, onBlocked }: {
   code: string; initial: LobbyResponse; onLeave: (v: OpenResponse) => void;
   /** Билет начался, но сервер его не отдаёт (другое устройство, только с телефона): наверху покажут причину */
@@ -27,6 +29,10 @@ export function ExamLobby({ code, initial, onLeave, onBlocked }: {
   const minutesText = lobbyMinutesText(view, view.lang); // длительность выбрана при «Начать» — показываем, пока ждём старта
   const fastRef = useRef(false);
   fastRef.current = lv.kind === 'run'; // отсчёт по нашим часам закончился — спрашиваем билет чаще
+  // Размер окна Telegram запоминается уже здесь: билет сравнит своё окно с тем, что было в зале. Окно уменьшили
+  // ещё до старта (плавающее окно, экран пополам) — предупреждаем сразу, а преподаватель видит отметку в списке.
+  // Других предупреждений в зале нет: пока ученик ничего не нарушил, на экране только номер варианта
+  const winSmall = useWindowGuard(code, 0);
 
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 200); return () => clearInterval(t); }, []);
 
@@ -62,25 +68,15 @@ export function ExamLobby({ code, initial, onLeave, onBlocked }: {
   }, [code]);
 
   return (
-    <div className="exam-app exam-lobby" aria-live="polite">
-      {lv.kind === 'countdown' ? (
-        <div key={lv.digit} className="lobby-count">{lv.digit}</div>
-      ) : (
-        <>
-          <div className="lobby-title">{view.title || t.ticket}</div>
-          <div className="lobby-label">{t.yourVariant}</div>
-          <div className="lobby-digit">{view.attempt?.ticketNumber ?? '—'}</div>
-          <div className="lobby-wait">{lobbyWaitText(lv, view.lang)}</div>
-        </>
-      )}
-      {minutesText && <div className="lobby-wait">{minutesText}</div>}
-      {/* Правила ученик видит заранее: общее — в ожидании, точное (преподаватель включил закрытие за выходы) — перед стартом */}
-      {lv.kind !== 'countdown' && (
-        <div className="lobby-rules">
-          {view.state === 'countdown' && view.attempt.awayStrict ? t.awayRule(AWAY_LIMIT_COUNT, AWAY_LIMIT_MS / 1000) : t.lobbyRules}
-        </div>
-      )}
-      <div className="lobby-offline">{offline ? t.offline : ''}</div>
-    </div>
+    <LobbyScreen
+      title={view.title || t.ticket}
+      label={t.yourVariant}
+      variant={String(view.attempt?.ticketNumber ?? '—')}
+      wait={lobbyWaitText(lv, view.lang)}
+      minutes={minutesText}
+      warn={winSmall ? t.winSmallLobby : ''}
+      offline={offline ? t.offline : ''}
+      countdown={lv.kind === 'countdown' ? lv.digit : null}
+    />
   );
 }

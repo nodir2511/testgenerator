@@ -16,6 +16,36 @@ const batchFromHash = (): string | null => {
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
+/**
+ * Строка запуска в списке: название набора, предмет, срок, сводка и состояние; нажатие раскрывает таблицу учеников.
+ * На телефоне название переносится целиком, а значки состояния стоят под ним; на широком экране — справа в строку.
+ */
+export const LaunchHeader: React.FC<{ link: ExamLinkRow; now: number; expanded: boolean; showAuthor: boolean; onToggle: () => void }> = ({ link: l, now, expanded, showAuthor, onToggle }) => {
+  const state = linkState(l, now);
+  const badges = (
+    <>
+      <Badge tone={state === 'open' ? 'success' : state === 'waiting' ? 'info' : 'neutral'}>{state === 'open' ? 'Идёт' : state === 'waiting' ? 'Ожидание' : 'Закрыт'}</Badge>
+      {l.review_sent_at && <Badge tone="info">разбор отправлен</Badge>}
+    </>
+  );
+  return (
+    <button type="button" aria-expanded={expanded} onClick={onToggle} className="w-full min-h-[64px] px-4 py-3 flex items-center gap-3 text-left">
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold text-slate-900 break-words sm:truncate">{l.batch?.title ?? 'Набор удалён'}</div>
+        <div className="text-sm text-slate-600 flex flex-wrap gap-x-3">
+          {l.batch?.subject?.name && <span>{l.batch.subject.name}</span>}
+          <span>до {fmtDate(l.closes_at)}</span>
+          <span>{summaryText(l.counts, state)}</span>
+          {showAuthor && l.creator && <span>Автор: {l.creator.full_name || l.creator.email}</span>}
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-1.5 sm:hidden">{badges}</div>
+      </div>
+      <div className="hidden sm:flex items-center gap-3 shrink-0">{badges}</div>
+      <ChevronDown className={`w-5 h-5 shrink-0 text-slate-500 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+    </button>
+  );
+};
+
 export const ExamsView: React.FC = () => {
   const { isOwner } = useAuth();
   const [launchFor, setLaunchFor] = useState<{ batchId: string | null } | null>(() => {
@@ -67,30 +97,11 @@ export const ExamsView: React.FC = () => {
       ) : (
         <div className="space-y-2">
           {links.map((l) => {
-            const state = linkState(l, now);
             const expanded = openCode === l.code;
             return (
               <Card key={l.code} padding="none">
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setOpenCode(expanded ? null : l.code)}
-                  className="w-full min-h-[64px] px-4 py-3 flex items-center gap-3 text-left"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-slate-900 truncate">{l.batch?.title ?? 'Набор удалён'}</div>
-                    <div className="text-sm text-slate-600 flex flex-wrap gap-x-3">
-                      {l.batch?.subject?.name && <span>{l.batch.subject.name}</span>}
-                      <span>до {fmtDate(l.closes_at)}</span>
-                      <span>{summaryText(l.counts, state)}</span>
-                      {isOwner && l.creator && <span>Автор: {l.creator.full_name || l.creator.email}</span>}
-                    </div>
-                  </div>
-                  <Badge tone={state === 'open' ? 'success' : state === 'waiting' ? 'info' : 'neutral'}>{state === 'open' ? 'Идёт' : state === 'waiting' ? 'Ожидание' : 'Закрыт'}</Badge>
-                  {l.review_sent_at && <Badge tone="info">разбор отправлен</Badge>}
-                  <ChevronDown className={`w-5 h-5 text-slate-500 transition-transform ${expanded ? 'rotate-180' : ''}`} />
-                </button>
-                {expanded && <div className="px-4 pb-4 border-t border-slate-100 pt-3"><ExamBoard link={l} /></div>}
+                <LaunchHeader link={l} now={now} expanded={expanded} showAuthor={isOwner} onToggle={() => setOpenCode(expanded ? null : l.code)} />
+                {expanded && <div className="px-3 sm:px-4 pb-4 border-t border-slate-100 pt-3"><ExamBoard link={l} /></div>}
               </Card>
             );
           })}

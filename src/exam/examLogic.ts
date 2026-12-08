@@ -117,6 +117,20 @@ export function firstUnansweredPos(questions: ExamQ[], answers: Answers): number
   return p < 0 ? 0 : p;
 }
 
+/**
+ * С какого вопроса открыть билет. Без возврата — с того, до которого ученик дошёл (по серверу). Иначе — первый
+ * несгоревший без ответа, затем первый несгоревший; сгоревший (ученик выходил из билета) — только если других нет.
+ */
+export function ticketStartPos(questions: ExamQ[], answers: Answers, burned: ReadonlySet<string>, noBack: boolean, serverPos: number): number {
+  const nav = navIndexes(questions);
+  if (noBack) return noBackStartPos(nav, serverPos);
+  const open = (i: number) => !burned.has(questions[i].tqId);
+  const p = nav.findIndex((i) => open(i) && !isAnswered(questions[i].snapshot.type, answers[questions[i].tqId]));
+  if (p >= 0) return p;
+  const q = nav.findIndex(open);
+  return q >= 0 ? q : firstUnansweredPos(questions, answers);
+}
+
 /** Что делать, когда не удалось получить разбор: показать результат (разбор не готов), предложить «Повторить» или показать ошибку */
 export function reviewFailureKind(e: unknown): 'not_ready' | 'retry' | 'error' {
   const x = e as { status?: number; code?: string } | null;
@@ -152,6 +166,29 @@ export function lobbyWaitText(lv: LobbyView, lang: Lang = 'ru'): string {
   if (lv.kind === 'run' || lv.kind === 'countdown') return t.starting;
   return t.waitTeacher;
 }
+
+/**
+ * Зал ожидания: высота цифр номера варианта в процентах ширины окна (см. .lobby-digit в exam.css). Цифра занимает до
+ * 0,66 своей высоты (шрифт iPhone), поэтому номер любой длины выходит шириной до 88 % окна: чем он короче, тем крупнее
+ * цифры (высоту ограничивает сам экран — в exam.css). Прочерк (номера нет) шире цифры — ему размер поменьше.
+ */
+export const lobbyDigitWidth = (text: string): number => (/^\d+$/.test(text) ? Math.floor(132 / text.length) : 44);
+
+/**
+ * Вопрос на экране сгорел (ученик выходил из билета): номер следующего несгоревшего вопроса. Сначала вперёд; без
+ * возврата к вопросам — только вперёд. Идти некуда — тот же номер.
+ */
+export function nextOpenPos(nav: number[], questions: ExamQ[], burned: ReadonlySet<string>, pos: number, noBack: boolean): number {
+  const open = (p: number) => !burned.has(questions[nav[p]]?.tqId);
+  for (let p = pos + 1; p < nav.length; p++) if (open(p)) return p;
+  if (noBack) return pos;
+  for (let p = 0; p < pos; p++) if (open(p)) return p;
+  return pos;
+}
+
+/** Шапка билета красная: было нарушение — по данным сервера (flagged, и после перезахода) или на этой странице */
+export const ticketFlagged = (o: { flagged: boolean; away: number; copies: number; burned: number }): boolean =>
+  o.flagged || o.away > 0 || o.copies > 0 || o.burned > 0;
 
 /** «Время: N мин» — когда преподаватель уже выбрал длительность (сервер прислал minutes) */
 export const lobbyMinutesText = (res: { minutes?: number | null }, lang: Lang = 'ru'): string =>

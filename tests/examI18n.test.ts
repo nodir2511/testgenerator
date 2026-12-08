@@ -58,10 +58,22 @@ describe('страница ученика: язык интерфейса', () =>
     expect(ru.away(1)).toBe('Вы уходили со страницы билета: 1 раз. Преподаватель это видит.');
     expect(ru.away(3)).toBe('Вы уходили со страницы билета: 3 раза. Преподаватель это видит.');
     expect(tg.away(3)).toBe('Шумо аз саҳифаи билет баромадед: 3 маротиба. Омӯзгор инро мебинад.');
-    expect(ru.awayRule(3, 10)).toBe('Не выходите из билета: после 3 выходов или 10 секунд вне страницы билет закроется сам.');
+    expect(ru.awayRule(3, 10)).toBe('Не выходите из билета: каждый выход закрывает вопрос, на котором вы были, а после 3 выходов или 10 секунд вне страницы билет закроется сам.');
     expect(ru.awayUsed(1, 3, 4, 10)).toBe('Выходов: 1 из 3 · вне страницы: 4 из 10 с. Преподаватель это видит.');
     expect(ru.copyBlocked(2)).toBe('Копировать текст билета нельзя. Попытка записана (2 раза) — преподаватель это видит.');
     expect(tg.awayRule(3, 10)).toContain('3 баромад');
+    expect(ru.burnedHere).toBe('Этот вопрос закрыт: вы выходили из билета. Ответ остался таким, каким был, изменить его нельзя.');
+    expect(ru.burnedMoved(4)).toBe('Вопрос 4 закрыт: вы выходили из билета. Ответ на него остался таким, каким был.');
+    expect(tg.burnedMoved(4)).toContain('4');
+  });
+
+  it('уменьшенное окно Telegram: заставка в билете и предупреждение в зале ожидания — на языке билета', () => {
+    expect(ru.winSmallTitle).toBe('Окно Telegram уменьшено');
+    expect(ru.winSmallText).toBe('Разверните Telegram на весь экран — билет откроется снова. Пока окно уменьшено, идёт время вне билета.');
+    expect(ru.winSmallButton).toBe('Развернуть на весь экран');
+    expect(ru.winSmallLobby).toBe('Окно Telegram уменьшено. Разверните его на весь экран до начала: с уменьшенным окном билет не откроется.');
+    expect(tg.winSmallTitle).toContain('Telegram');
+    expect(tg.winSmallText).toContain('тамоми экран');
   });
 
   it('зал ожидания: подписи на языке билета, без языка — по-русски', () => {
@@ -94,7 +106,7 @@ describe('страница ученика: текст ошибки на язык
     expect(examErrorText(null, 'tg')).toBe(tg.errorFallback);
   });
   it('все коды ошибок действия ученика tg-exam переведены', () => {
-    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'not_started', 'session_not_started', 'review_not_ready', 'bad_report', 'report_no_question', 'report_limit']) {
+    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'question_locked', 'question_burned', 'not_started', 'session_not_started', 'review_not_ready', 'bad_report', 'report_no_question', 'report_limit']) {
       expect(tg.errors[code], code).toBeTruthy();
     }
   });

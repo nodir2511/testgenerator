@@ -112,6 +112,14 @@ describe('роли и предметы', () => {
     });
     expect(after).toBe(false);
   });
+  it('своё ФИО пользователь меняет сам (страница «Профиль»), чужое — нет', async () => {
+    const res = await as(db.admin, s.users.teacher, async (q) => ({
+      own: (await q("update public.profiles set full_name = 'Новое Имя' where id = $1 returning full_name", [s.users.teacher])).map((r) => r.full_name),
+      other: (await q("update public.profiles set full_name = 'Чужое Имя' where id = $1 returning id", [s.users.admin])).length,
+    }));
+    expect(res.own).toEqual(['Новое Имя']);
+    expect(res.other).toBe(0);
+  });
   it('пользователь видит только свой профиль, админ — все', async () => {
     expect(await as(db.admin, s.users.teacher, async (q) => (await q('select id from public.profiles')).length)).toBe(1);
     expect(await as(db.admin, s.users.admin, async (q) => (await q('select id from public.profiles')).length)).toBe(5);
@@ -394,9 +402,9 @@ describe('билеты классу', () => {
       const check = async () => (await q('select public.exam_attempt_away_check($1, 3, 10000) as ok', [id]))[0].ok as boolean;
       const copy = async () => (await q('select public.exam_attempt_copy($1) as ok', [id]))[0].ok as boolean;
       const row = async () => {
-        const x = (await q(`select away_count, away_ms, away_base_count, copy_count, away_since is not null as away,
+        const x = (await q(`select away_count, away_ms, away_base_count, copy_count, win_epoch, away_since is not null as away,
           finished_at is not null as done, away_closed_at is not null as closed, score from public.exam_attempts where id = $1`, [id]))[0];
-        return { count: x.away_count as number, ms: Number(x.away_ms), base: x.away_base_count as number, copy: x.copy_count as number, away: x.away as boolean, done: x.done as boolean, closed: x.closed as boolean, score: x.score };
+        return { count: x.away_count as number, ms: Number(x.away_ms), base: x.away_base_count as number, copy: x.copy_count as number, epoch: x.win_epoch as number, away: x.away as boolean, done: x.done as boolean, closed: x.closed as boolean, score: x.score };
       };
       // now() внутри транзакции стоит на месте: «прошло N секунд» задаём сдвигом away_since назад
       const ago = (sec: number) => q('update public.exam_attempts set away_since = now() - make_interval(secs => $2) where id = $1', [id, sec]);
@@ -444,11 +452,12 @@ describe('билеты классу', () => {
     expect(res.twoLeaves).toBe(false);
     expect(res.soft).toBe(false);
     expect(res.third).toBe(true);
-    expect(res.afterThird).toMatchObject({ count: 3, away: false, done: true, closed: true, copy: 1 });
+    expect(res.afterThird).toMatchObject({ count: 3, away: false, done: true, closed: true, copy: 1, epoch: 0 });
     expect(res.again).toBe(false);
     expect(res.copyAfterClose).toBe(false);
     expect(res.reopenTwice).toMatch(/не закрыт за выходы/);
-    expect(res.afterReopen).toMatchObject({ count: 3, base: 3, done: false, closed: false, score: null });
+    // замер окна начинается заново: уменьшенное окно, из-за которого билет закрылся, больше не «меньше прежнего»
+    expect(res.afterReopen).toMatchObject({ count: 3, base: 3, done: false, closed: false, score: null, epoch: 1 });
     expect(res.freshStart).toBe(false);
     expect(res.fiveSec).toBe(false);
     expect(res.elevenSec).toBe(true);
@@ -583,6 +592,36 @@ describe('билеты классу', () => {
       return { late, closed, expiredLink, answers: await answersOf(q, a.id) };
     });
     expect(res).toEqual({ late: false, closed: false, expiredLink: false, answers: { q1: 'opt1' } });
+  });
+
+  it('exam_attempt_burn: выход закрывает вопрос — ответ на него больше не пишется, другие вопросы как обычно; только сервис и только в идущей сессии', async () => {
+    const res = await withAttempt(async (q, a) => {
+      const burn = async (tq: string) => (await q('select public.exam_attempt_burn($1, $2) as b', [a.id, tq]))[0].b as string[] | null;
+      await save(q, a.id, 'q1', 'opt1');
+      const first = await burn('q1');
+      const again = await burn('q1');
+      const second = await burn('q2');
+      const lockedSave = await save(q, a.id, 'q1', 'opt2');
+      const otherSave = await save(q, a.id, 'q3', 'x');
+      const answers = await answersOf(q, a.id);
+      await q('select public.exam_attempt_close($1)', [a.id]);
+      const afterFinish = await burn('q4');
+      const stored = (await q('select burned from public.exam_attempts where id = $1', [a.id]))[0].burned;
+      await switchUser(q, s.users.teacher);
+      const denied = await rejected(q, 'select public.exam_attempt_burn($1, $2)', [a.id, 'q5']);
+      return { first, again, second, lockedSave, otherSave, answers, afterFinish, stored, denied };
+    });
+    expect(res.first).toEqual(['q1']);
+    expect(res.again).toEqual(['q1']);
+    expect(res.second).toEqual(['q1', 'q2']);
+    expect(res.lockedSave).toBe(false);
+    expect(res.otherSave).toBe(true);
+    expect(res.answers).toEqual({ q1: 'opt1', q3: 'x' });
+    expect(res.afterFinish).toBeNull();
+    expect(res.stored).toEqual(['q1', 'q2']);
+    expect(res.denied).toMatch(/permission denied/);
+    const waiting = await withAttempt(async (q, a) => (await q('select public.exam_attempt_burn($1, $2) as b', [a.id, 'q1']))[0].b, null);
+    expect(waiting).toBeNull();
   });
 
   it('exam_attempt_close сдаёт один раз и возвращает итоговые ответы; после этого save отклоняется', async () => {
@@ -823,6 +862,82 @@ describe('билеты классу', () => {
     expect(res.awayCovered).toEqual({ count: 1, ms: 120_000, seen: true });
     expect(res.awayNow).toEqual({ count: 1, ms: 120_000, seen: true });
     expect(res.afterFinish).toEqual({ count: 1, ms: 120_000, seen: true });
+  });
+
+  it('журнал сигналов и замер окна: журнал пишет только сервис, хранятся последние 600 записей, после сдачи не дописывается; автор запуска видит замер', async () => {
+    const res = await withLobby(async (q, c) => {
+      const denied = await rejected(q, `select public.exam_attempt_signals($1, '[[1,"vh"]]'::jsonb)`, [c.attempt]);
+      await q('reset role');
+      const add = (events: unknown) => q('select public.exam_attempt_signals($1, $2::jsonb)', [c.attempt, JSON.stringify(events)]);
+      const read = async () => ((await q('select signals from public.exam_attempts where id = $1', [c.attempt]))[0].signals ?? null) as unknown[] | null;
+      const before = await read();
+      await add([[1, 'vh'], [2, 'vv']]);
+      await add([[3, 'rs', 384, 800]]);
+      const two = await read();
+      await add({ not: 'array' });
+      await add('vh');
+      const afterJunk = await read();
+      await add(Array.from({ length: 700 }, (_, i) => [100 + i, 'fo']));
+      const capped = await read();
+      await q(`update public.exam_attempts set client_info = '{"w":270,"h":500,"s":1}'::jsonb where id = $1`, [c.attempt]);
+      await q('select public.exam_attempt_close($1)', [c.attempt]);
+      await add([[9999, 'vh']]);
+      const afterFinish = await read();
+      await switchUser(q, s.users.teacher);
+      const author = (await q('select client_info from public.exam_attempts where id = $1', [c.attempt]))[0]?.client_info ?? null;
+      await switchUser(q, s.users.subjTeacher);
+      const foreign = (await q('select client_info from public.exam_attempts where id = $1', [c.attempt])).length;
+      return { denied, before, two, afterJunk, capped, afterFinish, author, foreign };
+    });
+    expect(res.denied).toMatch(/permission denied/);
+    expect(res.before).toBeNull();
+    expect(res.two).toEqual([[1, 'vh'], [2, 'vv'], [3, 'rs', 384, 800]]);
+    expect(res.afterJunk).toEqual(res.two);
+    expect(res.capped).toHaveLength(600);
+    expect(res.capped![0]).toEqual([200, 'fo']); // три первые записи и первые 100 из 700 вытеснены
+    expect(res.capped![599]).toEqual([799, 'fo']);
+    expect(res.afterFinish).toEqual(res.capped);
+    expect(res.author).toEqual({ w: 270, h: 500, s: 1 });
+    expect(res.foreign).toBe(0);
+  });
+
+  it('сброс замера окна: автор запуска начинает замер заново и снимает отметку «уменьшено»; чужой преподаватель, посторонний без входа и сданная попытка — отказ', async () => {
+    const res = await withLobby(async (q, c) => {
+      const read = async () => {
+        const x = (await q('select win_epoch, client_info from public.exam_attempts where id = $1', [c.attempt]))[0];
+        return { epoch: x.win_epoch as number, info: x.client_info as Record<string, number> | null };
+      };
+      await q('reset role');
+      const before = await read();
+      await switchUser(q, s.users.teacher);
+      await q('select public.exam_attempt_win_reset($1)', [c.attempt]); // замера ещё нет — сброс всё равно считается
+      await q('reset role');
+      const noInfo = await read();
+      await q(`update public.exam_attempts set client_info = '{"w":270,"h":500,"s":1,"mw":384}'::jsonb where id = $1`, [c.attempt]);
+      await switchUser(q, s.users.subjTeacher);
+      const foreign = await rejected(q, 'select public.exam_attempt_win_reset($1)', [c.attempt]);
+      await switchUser(q, s.users.teacher);
+      await q('select public.exam_attempt_win_reset($1)', [c.attempt]);
+      const missing = await rejected(q, "select public.exam_attempt_win_reset('00000000-0000-0000-0000-000000000000')");
+      await q('reset role');
+      const after = await read();
+      await q('select public.exam_attempt_close($1)', [c.attempt]);
+      await switchUser(q, s.users.teacher);
+      const finished = await rejected(q, 'select public.exam_attempt_win_reset($1)', [c.attempt]);
+      await q('reset role');
+      await q('set local role anon');
+      const anon = await rejected(q, 'select public.exam_attempt_win_reset($1)', [c.attempt]);
+      await q('reset role');
+      return { before, noInfo, foreign, missing, after, finished, anon, last: await read() };
+    });
+    expect(res.before).toEqual({ epoch: 0, info: null });
+    expect(res.noInfo).toEqual({ epoch: 1, info: null });
+    expect(res.foreign).toMatch(/только автор запуска/);
+    expect(res.missing).toMatch(/Попытка не найдена/);
+    expect(res.after).toEqual({ epoch: 2, info: { w: 270, h: 500, s: 0, mw: 384 } });
+    expect(res.finished).toMatch(/уже сдан/);
+    expect(res.anon).toMatch(/permission denied/);
+    expect(res.last.epoch).toBe(2);
   });
 
   it('exam_session_start: 4 и 46 минут, пустой зал, закрытый запуск, чужой преподаватель, несуществующий код — отказ', async () => {

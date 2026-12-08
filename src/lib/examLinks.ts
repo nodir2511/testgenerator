@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { inBaseRegion } from './fnRegion';
 import { fetchAllPages } from './fetchAllPages';
 import type { SheetAttempt, StatTicket } from './examStats';
 import { buildExamUrl, countAttempts, friendlyReviewError, sortLinks, type AttemptCounts, type AttemptInput } from './examView';
@@ -73,7 +74,6 @@ export async function setAttemptVariant(attemptId: string, ticketId: string): Pr
   if (error) throw error;
 }
 
-/** Вернуть в билет ученика, которого закрыло правило о выходах (пока сессия идёт) */
 /** Разрешить ученику другое устройство: привязка билета снимается, он привяжется к следующему открывшему */
 export async function resetAttemptDevice(attemptId: string): Promise<void> {
   const { error } = await supabase.rpc('exam_attempt_device_reset', { p_attempt_id: attemptId });
@@ -86,8 +86,15 @@ export async function setLinkLate(code: string, noLate: boolean): Promise<void> 
   if (error) throw error;
 }
 
+/** Вернуть в билет ученика, которого закрыло правило о выходах (пока сессия идёт) */
 export async function reopenAttempt(attemptId: string): Promise<void> {
   const { error } = await supabase.rpc('exam_attempt_reopen', { p_attempt_id: attemptId });
+  if (error) throw error;
+}
+
+/** Сбросить замер окна у идущего билета: страница ученика начнёт замер заново и снимет заставку «Окно Telegram уменьшено» */
+export async function resetAttemptWindow(attemptId: string): Promise<void> {
+  const { error } = await supabase.rpc('exam_attempt_win_reset', { p_attempt_id: attemptId });
   if (error) throw error;
 }
 
@@ -152,7 +159,7 @@ export async function fetchServerNow(): Promise<number | null> {
 export async function fetchAttempts(code: string): Promise<Attempt[]> {
   const { data, error } = await supabase
     .from('exam_attempts')
-    .select('id, code, ticket_id, lang, student_name, tg_username, tg_name, started_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, platform, device_conflicts, offline_count, offline_ms, last_seen_at, ticket:tickets(ticket_number)')
+    .select('id, code, ticket_id, lang, student_name, tg_username, tg_name, started_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, platform, device_conflicts, offline_count, offline_ms, last_seen_at, client_info, ticket:tickets(ticket_number)')
     .eq('code', code)
     .order('started_at', { ascending: true })
     .limit(1000);
@@ -219,7 +226,7 @@ async function functionErrorMessage(error: unknown): Promise<string> {
 export class NotLinkedError extends Error {}
 
 export async function callExamTeacher(action: 'link_send' | 'notify_closed', code: string): Promise<void> {
-  const { data, error } = await supabase.functions.invoke('tg-exam', { body: { action, code } });
+  const { data, error } = await supabase.functions.invoke(inBaseRegion('tg-exam'), { body: { action, code } });
   let msg = '';
   if (error) msg = await functionErrorMessage(error);
   else if (data?.error) msg = String(data.error);
@@ -243,7 +250,7 @@ export async function fetchInviteSources(exceptCode: string): Promise<InviteSour
 
 /** Ссылка запуска code — ученикам прошлого запуска from (ids — выбранные попытки). Ответ сервера: { sent, failed } */
 export async function sendInvites(code: string, from: string, ids: string[]): Promise<{ sent: number; failed: number }> {
-  const { data, error } = await supabase.functions.invoke('tg-exam', { body: { action: 'invite_send', code, from, ids } });
+  const { data, error } = await supabase.functions.invoke(inBaseRegion('tg-exam'), { body: { action: 'invite_send', code, from, ids } });
   let msg = '';
   if (error) msg = await functionErrorMessage(error);
   else if (data?.error) msg = String(data.error);
@@ -253,7 +260,7 @@ export async function sendInvites(code: string, from: string, ids: string[]): Pr
 
 /** Рассылка разбора сдавшим ученикам (только для закрытого запуска). Ответ сервера: { sent, failed } */
 export async function sendReview(code: string): Promise<{ sent: number; failed: number }> {
-  const { data, error } = await supabase.functions.invoke('tg-exam', { body: { action: 'review_send', code } });
+  const { data, error } = await supabase.functions.invoke(inBaseRegion('tg-exam'), { body: { action: 'review_send', code } });
   let msg = '';
   if (error) msg = await functionErrorMessage(error);
   else if (data?.error) msg = String(data.error);

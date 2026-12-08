@@ -18,9 +18,11 @@ const QualityView = lazy(() => import('./components/QualityView').then((m) => ({
 const QuestionReportsView = lazy(() => import('./components/QuestionReportsView').then((m) => ({ default: m.QuestionReportsView })));
 const ExamsView = lazy(() => import('./components/ExamsView').then((m) => ({ default: m.ExamsView })));
 const StatsView = lazy(() => import('./components/StatsView').then((m) => ({ default: m.StatsView })));
+const ProfileView = lazy(() => import('./components/ProfileView').then((m) => ({ default: m.ProfileView })));
 import { AuthModal } from './components/AuthModal';
 import { Logo } from './components/Logo';
 import { ChangePasswordScreen } from './components/ChangePasswordScreen';
+import { OwnPasswordDialog } from './components/OwnPasswordDialog';
 import { TelegramLink } from './components/TelegramLink';
 import { useDialog } from './hooks/useDialog';
 import { WhatsNewModal } from './components/WhatsNewModal';
@@ -29,7 +31,7 @@ import { FirstSteps } from './components/FirstSteps';
 import { tipKeyOfTab } from './lib/tips';
 import { confirmAction } from './lib/confirm';
 import { SideNav, type SideNavGroup } from './components/SideNav';
-import { ThemeButton, ThemeSegmented } from './components/ThemeToggle';
+import { shownTab, tabAllowed } from './lib/appTabs';
 import { useUnreadReleases } from './hooks/useReleases';
 import { Question, ROLE_LABELS } from './types/database';
 import { 
@@ -64,12 +66,12 @@ const NavBadge = ({ n }: { n?: number }) => n ? (
   <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-white text-xs font-bold leading-5 text-center tabular-nums" aria-label={`новых: ${n}`}>{n > 99 ? '99+' : n}</span>
 ) : null;
 
-type TabType = 'questions' | 'taxonomy' | 'generator' | 'saved_tickets' | 'bulk_import' | 'users' | 'stats' | 'usage' | 'quality' | 'trash' | 'cluster' | 'releases' | 'games' | 'exams' | 'reports';
+type TabType = 'questions' | 'taxonomy' | 'generator' | 'saved_tickets' | 'bulk_import' | 'users' | 'stats' | 'usage' | 'quality' | 'trash' | 'cluster' | 'releases' | 'games' | 'exams' | 'reports' | 'profile';
 
 // Раздел виден в адресе (#archive и т. п.): работает кнопка «Назад» на телефоне, на раздел можно дать ссылку
 const TAB_HASH: Record<TabType, string> = {
   generator: 'generator', saved_tickets: 'archive', questions: 'questions', taxonomy: 'taxonomy',
-  bulk_import: 'import', users: 'users', stats: 'stats', usage: 'usage', quality: 'quality', trash: 'trash', cluster: 'cluster', releases: 'news', games: 'games', exams: 'exams', reports: 'reports',
+  bulk_import: 'import', users: 'users', stats: 'stats', usage: 'usage', quality: 'quality', trash: 'trash', cluster: 'cluster', releases: 'news', games: 'games', exams: 'exams', reports: 'reports', profile: 'profile',
 };
 const tabFromHash = (hash: string): TabType | null => {
   const key = hash.replace(/^#/, '').split('/')[0];
@@ -94,20 +96,20 @@ export const App: React.FC = () => {
     const validTabs: TabType[] = ['questions', 'taxonomy', 'generator', 'saved_tickets', 'bulk_import', 'users', 'stats', 'usage', 'quality', 'trash', 'cluster', 'releases', 'games', 'exams', 'reports'];
     return (validTabs.includes(saved as TabType)) ? (saved as TabType) : 'generator';
   });
-  const adminOnlyTabs: TabType[] = ['users', 'stats', 'trash'];
-  const staffOnlyTabs: TabType[] = ['taxonomy', 'bulk_import', 'quality', 'reports'];
-  const ownerOnlyTabs: TabType[] = ['cluster', 'usage'];
   const isGameOnly = profile?.role === 'game_teacher';
+  // Кому какой раздел открыт — lib/appTabs.ts; «Профиль» открыт любой роли
+  const access = { isGameOnly, isAdmin, isStaff, isOwner };
   // Новые сообщения об ошибках в вопросах — значок у пункта меню (видят те, кто правит предметы)
   const { data: openReports = 0 } = useQuery({ queryKey: ['question_reports', 'count'], queryFn: countOpenReports, enabled: !!user && isStaff, staleTime: 5 * 60_000, refetchInterval: 5 * 60_000 });
-  const currentTab: TabType = isGameOnly ? 'games' : (!isAdmin && adminOnlyTabs.includes(activeTab)) || (!isStaff && staffOnlyTabs.includes(activeTab)) || (!isOwner && ownerOnlyTabs.includes(activeTab)) ? 'generator' : activeTab;
+  const currentTab: TabType = shownTab(activeTab, access);
 
   // Вкладок администрирования больше, чем помещается на телефоне: полосу можно листать, активная вкладка всегда в кадре
   React.useEffect(() => {
     document.querySelector('[data-admin-tab-active="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   }, [currentTab]);
   React.useEffect(() => {
-    localStorage.setItem('examiner_active_tab', activeTab);
+    // «Профиль» не запоминаем: в следующий раз сайт откроется на последнем рабочем разделе
+    if (activeTab !== 'profile') localStorage.setItem('examiner_active_tab', activeTab);
   }, [activeTab]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -120,12 +122,23 @@ export const App: React.FC = () => {
   const formOpenRef = React.useRef(false);
   const formDirtyRef = React.useRef(false);
   const sheetOpenRef = React.useRef(false);
+  // Окно «Сменить пароль» (со страницы «Профиль») — тоже шаг истории: «Назад» на телефоне закрывает окно, а не уводит из раздела
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const passwordOpenRef = React.useRef(false);
+  const passwordBusyRef = React.useRef(false);
   const hashOf = (tab: TabType) => `#${TAB_HASH[tab]}`;
 
   React.useEffect(() => {
     // Открыли сайт со ссылкой на форму (после перезагрузки) — формы уже нет, показываем раздел
     window.history.replaceState(null, '', hashOf(tabFromHash(window.location.hash) ?? activeTab));
     const onPop = () => {
+      if (passwordOpenRef.current) {
+        // Пока пароль сохраняется, окно остаётся: человек должен увидеть, сменился ли пароль
+        if (passwordBusyRef.current) { window.history.pushState(null, '', window.location.hash); return; }
+        passwordOpenRef.current = false;
+        setPasswordOpen(false);
+        return;
+      }
       if (sheetOpenRef.current) {
         sheetOpenRef.current = false;
         setMobileMenuOpen(false);
@@ -201,6 +214,23 @@ export const App: React.FC = () => {
   const sheetPanel = React.useRef<HTMLDivElement>(null);
   useDialog(sheetPanel, closeSheet, mobileMenuOpen);
 
+  // «Сменить пароль» на странице «Профиль»: окно добавляет свой шаг истории
+  const openPassword = () => {
+    window.history.pushState(null, '', window.location.hash);
+    passwordOpenRef.current = true;
+    setPasswordOpen(true);
+  };
+  const closePassword = () => {
+    if (passwordOpenRef.current) window.history.back();
+  };
+  // Вышли из аккаунта (или сервер закрыл сессию) — следующему вошедшему окно не открываем
+  React.useEffect(() => {
+    if (user) return;
+    passwordOpenRef.current = false;
+    passwordBusyRef.current = false;
+    setPasswordOpen(false);
+  }, [user]);
+
   // Обновления сайта: окно «Что нового» при входе, пока есть непрочитанные версии
   const { unread, markRead } = useUnreadReleases();
   const [newsDismissed, setNewsDismissed] = useState(false);
@@ -219,7 +249,7 @@ export const App: React.FC = () => {
   const canOpenTab = (tab: string) => {
     const t = tab as TabType;
     if (isGameOnly || !(t in TAB_HASH)) return false;
-    return !((!isAdmin && adminOnlyTabs.includes(t)) || (!isStaff && staffOnlyTabs.includes(t)) || (!isOwner && ownerOnlyTabs.includes(t)));
+    return tabAllowed(t, access);
   };
 
   // Навигационные ссылки
@@ -338,28 +368,40 @@ export const App: React.FC = () => {
 
 
 
-          {/* Десктоп-меню пользователя */}
-          <div className="hidden md:flex items-center space-x-3">
-            <div className="flex items-center space-x-3 bg-white px-3 py-1.5 rounded-2xl border border-slate-200/80 shadow-xs">
-              <div className="w-7 h-7 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold text-xs">
-                <UserIcon className="w-4 h-4" />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-800 leading-tight">
-                  {profile?.full_name || user.email?.split('@')[0]}
-                </div>
-                <div className="text-xs text-slate-500 flex items-center font-semibold">
-                  {isStaff ? (
-                    <span className="text-amber-700 flex items-center">
-                      <ShieldCheck className="w-3 h-3 mr-0.5" /> {isOwner ? 'Главный админ' : ROLE_LABELS[profile?.role ?? 'admin']}
-                    </span>
-                  ) : (
-                    ROLE_LABELS[profile?.role ?? 'user']
-                  )}
-                </div>
-              </div>
+          {/* Шапка на компьютере: имя открывает «Профиль» (ФИО, пароль, тема); рядом — бот, «Что нового» и выход */}
+          <div className="hidden md:flex items-center">
+            <div className="flex items-center space-x-1 bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-xs">
+              <button
+                type="button"
+                onClick={() => goTab('profile')}
+                data-tip="account-profile"
+                title="Профиль: ФИО, пароль, тема оформления"
+                aria-current={currentTab === 'profile' ? 'page' : undefined}
+                className={`flex items-center space-x-2.5 min-h-[40px] pl-1.5 pr-1.5 rounded-xl text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  currentTab === 'profile' ? 'bg-indigo-50' : 'hover:bg-slate-100'
+                }`}
+              >
+                <span className="w-7 h-7 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                  <UserIcon className="w-4 h-4" />
+                </span>
+                <span className="block min-w-0 max-w-[10rem] lg:max-w-[16rem]">
+                  <span className="sr-only">Профиль: </span>
+                  <span className="block truncate text-xs font-bold text-slate-800 leading-tight">
+                    {profile?.full_name || user.email?.split('@')[0]}
+                  </span>
+                  <span className="flex items-center text-xs text-slate-500 font-semibold">
+                    {isStaff ? (
+                      <span className="text-amber-700 flex items-center">
+                        <ShieldCheck className="w-3 h-3 mr-0.5" /> {isOwner ? 'Главный админ' : ROLE_LABELS[profile?.role ?? 'admin']}
+                      </span>
+                    ) : (
+                      ROLE_LABELS[profile?.role ?? 'user']
+                    )}
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" aria-hidden />
+              </button>
               {!isGameOnly && <TelegramLink />}
-              <ThemeButton />
               <button 
                 onClick={openReleases} 
                 className="relative p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition min-h-[40px]" 
@@ -400,6 +442,7 @@ export const App: React.FC = () => {
             </button>
             <button
               onClick={openSheet}
+              data-tip="account-profile"
               className="flex items-center space-x-1.5 p-1.5 pl-2.5 bg-slate-100/90 active:scale-95 border border-slate-200/80 rounded-2xl text-slate-700 min-h-[44px]"
               aria-label="Открыть меню профиля"
             >
@@ -455,25 +498,28 @@ export const App: React.FC = () => {
             {/* Индикатор смахивания */}
             <div className="w-12 h-1 bg-slate-200 rounded-full mx-auto mb-4" />
 
-            {/* Профиль пользователя */}
-            <div className="p-4 bg-slate-50/90 rounded-2xl border border-slate-200/70 mb-4 flex items-center justify-between">
-              <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-bold text-base shadow-sm shadow-indigo-500/20">
+            {/* Блок с именем открывает страницу «Профиль»: ФИО, пароль и тема живут там */}
+            <div className="p-2 bg-slate-50/90 rounded-2xl border border-slate-200/70 mb-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => goTab('profile')}
+                aria-current={currentTab === 'profile' ? 'page' : undefined}
+                className="flex-1 min-w-0 min-h-[56px] flex items-center gap-3 p-2 rounded-xl text-left active:bg-slate-200/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-bold text-base shadow-sm shadow-indigo-500/20 shrink-0">
                   {(profile?.full_name || user.email || 'U')[0].toUpperCase()}
-                </div>
-                <div>
-                  <div className="font-bold text-sm text-slate-900 leading-tight">
+                </span>
+                <span className="block min-w-0 flex-1">
+                  <span className="block font-bold text-sm text-slate-900 leading-tight break-words">
                     {profile?.full_name || user.email}
-                  </div>
-                  <div className="text-xs text-indigo-600 font-semibold mt-0.5">
-                    {isStaff ? (isOwner ? 'Главный администратор' : ROLE_LABELS[profile?.role ?? 'admin']) : ROLE_LABELS[profile?.role ?? 'user']}
-                  </div>
-                </div>
-              </div>
+                  </span>
+                  <span className="block text-xs text-indigo-600 font-semibold mt-0.5">Профиль: ФИО, пароль, тема</span>
+                </span>
+              </button>
               <button
                 onClick={closeSheet}
                 aria-label="Закрыть меню"
-                className="w-10 h-10 rounded-xl bg-slate-200/70 text-slate-500 flex items-center justify-center active:scale-90"
+                className="w-10 h-10 rounded-xl bg-slate-200/70 text-slate-500 flex items-center justify-center active:scale-90 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -514,8 +560,6 @@ export const App: React.FC = () => {
 
             {/* Быстрые действия */}
             <div className="mt-4 pt-4 border-t border-slate-100 space-y-2">
-              <div className="text-xs font-bold text-slate-500 uppercase tracking-wider px-1 pb-0.5">Тема оформления</div>
-              <ThemeSegmented />
               <button
                 onClick={openReleases}
                 className="w-full py-2.5 px-3.5 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100/70 flex items-center justify-between min-h-[40px]"
@@ -610,12 +654,14 @@ export const App: React.FC = () => {
             {currentTab === 'exams' && <ExamsView />}
             {currentTab === 'releases' && <ReleasesView />}
             {currentTab === 'games' && <GamesView isOwner={isOwner} canHost={isGameOnly || isAdmin} />}
+            {currentTab === 'profile' && <ProfileView onChangePassword={openPassword} />}
           </>
         )}
         </Suspense>
       </main>
       </div>
 
+      <OwnPasswordDialog open={passwordOpen} email={user.email ?? ''} onClose={closePassword} onBusy={(busy) => { passwordBusyRef.current = busy; }} />
       {showNews && <WhatsNewModal releases={unread} onClose={closeNews} onOpenHistory={() => { closeNews(); openReleases(); }} />}
       <TipPopup
         currentTab={currentTab}

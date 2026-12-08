@@ -1,6 +1,9 @@
 import { loadTelegramScript } from '../tg/telegramScript';
+import { FN_REGION } from '../lib/fnRegion';
 import { serverOffset } from './examLogic';
 import type { Answer, Answers, ExamQ, Lang, ReviewItem } from './examLogic';
+import type { SignalEvent } from './signalLog';
+import type { WinSnapshot } from './windowGuard';
 
 // Клиент Edge Function tg-exam (действия ученика). Подлинность — подпись initData в заголовке.
 
@@ -17,6 +20,8 @@ export interface TgWebApp {
   // Полный экран, подтверждение закрытия и жест «смахнуть вниз» — есть не во всех версиях Telegram
   isVersionAtLeast?(v: string): boolean;
   isFullscreen?: boolean;
+  /** Мини-приложение сейчас на экране (Telegram 8.0+); false — свёрнуто */
+  isActive?: boolean;
   requestFullscreen?(): void;
   exitFullscreen?(): void;
   enableClosingConfirmation?(): void;
@@ -49,7 +54,6 @@ export const isBlockedError = (e: unknown): boolean =>
   e instanceof ExamApiError && (e.code === 'other_device' || e.code === 'phone_only');
 
 // Функции выполняются в регионе базы (Сеул): иначе каждый запрос к базе идёт через полмира. Параметр, а не заголовок x-region: он не вызывает CORS-предпроверку
-const FN_REGION = 'ap-northeast-2';
 const FN_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tg-exam?forceFunctionRegion=${FN_REGION}`;
 
 /** Смещение часов сервера относительно телефона (мс); null — сервер ещё не ответил со своим временем. Обновляется с каждым ответом. */
@@ -75,6 +79,13 @@ export function deviceId(): string {
   return memoryDevice;
 }
 
+/**
+ * Замер окна Telegram (зал ожидания и билет обновляют его, когда размер устоялся): едет с каждым запросом, сервер
+ * пишет его в попытку — преподаватель видит «окно уменьшено» и «окно меньше экрана». null — замера ещё нет.
+ */
+let winSnapshot: WinSnapshot | null = null;
+export const setWinSnapshot = (w: WinSnapshot | null): void => { winSnapshot = w; };
+
 /** keepalive — запрос должен уйти, даже если страницу тут же свернули или закрыли (сообщение об уходе) */
 export async function examApi<T>(action: string, body: Record<string, unknown> = {}, opts: { keepalive?: boolean } = {}): Promise<T> {
   let res: Response;
@@ -86,7 +97,7 @@ export async function examApi<T>(action: string, body: Record<string, unknown> =
       // text/plain и подпись в теле: «простой» запрос, браузер не делает CORS-предпроверку (лишний круг до сервера)
       headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
       // device и platform — для защиты идущего билета: одно устройство и «только с телефона»
-      body: JSON.stringify({ action, ...body, device: deviceId(), platform: tgApp()?.platform ?? '', initData: tgApp()?.initData ?? '' }),
+      body: JSON.stringify({ action, ...body, device: deviceId(), platform: tgApp()?.platform ?? '', ...(winSnapshot ? { win: winSnapshot } : {}), initData: tgApp()?.initData ?? '' }),
     });
   } catch {
     throw new ExamApiError('network', 'Нет связи с сервером. Проверьте интернет.', 0);
@@ -111,7 +122,8 @@ export type OpenResponse =
   // зал ожидания и отсчёт: вопросов нет, только номер варианта (и время старта)
   | (ViewBase & { state: 'waiting'; attempt: { ticketNumber: number | null } })
   | (ViewBase & { state: 'countdown'; attempt: { ticketNumber: number | null; startsAt: string; awayStrict?: boolean } })
-  | (ViewBase & { state: 'running'; attempt: { ticketNumber: number | null; deadline: string; questions: ExamQ[]; answers: Answers; away?: AwayRules; noBack?: boolean; pos?: number; studentName?: string } });
+  // winEpoch — номер замера окна: меняется, когда преподаватель возвращает ученика в билет или сбрасывает замер
+  | (ViewBase & { state: 'running'; attempt: { ticketNumber: number | null; deadline: string; questions: ExamQ[]; answers: Answers; away?: AwayRules; noBack?: boolean; pos?: number; studentName?: string; winEpoch?: number; burned?: string[]; flagged?: boolean } });
 
 export type LobbyResponse = Extract<OpenResponse, { state: 'waiting' | 'countdown' }>;
 
@@ -121,14 +133,18 @@ export const apiSave = (code: string, tqId: string, answer: Answer) =>
   // waiting — по часам сервера сессия ещё не началась (граница старта): ответ не записан, повторить
   examApi<{ ok: boolean; state?: 'new' | 'closed' | 'finished' | 'waiting'; now?: number }>('save', { code, tqId, answer });
 /** Ученик ушёл со страницы билета (away) или вернулся (ms — сколько его не было по часам телефона) */
-export const apiFocus = (code: string, away: boolean, ms?: number) =>
-  // closed — этим выходом правило закрыло билет; away — счётчики правила после этого сообщения
-  examApi<{ ok: boolean; closed?: boolean; away?: AwayRules }>('focus', { code, away, ...(ms == null ? {} : { ms }) }, { keepalive: true });
+export const apiFocus = (code: string, away: boolean, ms?: number, q?: string) =>
+  // closed — этим выходом правило закрыло билет; away — счётчики правила после этого сообщения; burned — сгоревшие
+  // вопросы (q — вопрос на экране в момент ухода: при правиле о выходах он сгорает)
+  examApi<{ ok: boolean; closed?: boolean; away?: AwayRules; burned?: string[] }>('focus', { code, away, ...(ms == null ? {} : { ms }), ...(q ? { q } : {}) }, { keepalive: true });
 /** Ученик перешёл к вопросу с номером pos (с нуля, по порядку в билете): в режиме «без возврата» сервер закрывает прошлые */
 // В режиме «без возврата» ответ несёт сам вопрос (question) и его номер в билете (index): раньше его на телефоне не было
 export const apiAdvance = (code: string, pos: number) => examApi<{ ok: boolean; pos?: number; index?: number; question?: ExamQ | null }>('advance', { code, pos });
-/** Сигнал связи: страница билета открыта и на связи (раз в EXAM_PING_MS) */
-export const apiPing = (code: string) => examApi<{ ok: boolean }>('ping', { code });
+/**
+ * Сигнал связи: страница билета открыта и на связи (раз в EXAM_PING_MS). events — очередная пачка журнала сигналов
+ * телефона. В ответе winEpoch — номер замера окна: изменился — преподаватель сбросил замер, страница начинает его заново
+ */
+export const apiPing = (code: string, events?: SignalEvent[]) => examApi<{ ok: boolean; winEpoch?: number }>('ping', { code, ...(events?.length ? { events } : {}) });
 /** Попытка скопировать текст билета: преподаватель видит счётчик */
 export const apiCopy = (code: string) => examApi<{ ok: boolean }>('copy', { code }, { keepalive: true });
 export const apiSubmit =(code: string) => examApi<{ score: number; max: number; now?: number }>('submit', { code });

@@ -297,7 +297,8 @@ export default function ExamApp() {
           <ExamTicket
             code={CODE} lang={v.lang} subject={v.subject} deadline={v.attempt.deadline}
             questions={v.attempt.questions} initialAnswers={v.attempt.answers} away={v.attempt.away}
-            noBack={v.attempt.noBack === true} startPos={v.attempt.pos ?? 0} studentName={v.attempt.studentName}
+            noBack={v.attempt.noBack === true} startPos={v.attempt.pos ?? 0} studentName={v.attempt.studentName} winEpoch={v.attempt.winEpoch ?? 0}
+            burned={v.attempt.burned} flagged={v.attempt.flagged === true}
             onFinished={(r) => void onFinished(r, v.lang, v.title)} onAwayClosed={() => void reload()}
           />
         );

@@ -117,7 +117,7 @@ export default function CheckScreen({ api, onExit, haptic }: { api: Api; onExit:
     haptic('err');
     setError((e as Error).message || 'Ошибка');
     // Сбой, а не наша подсказка на русском, — в журнал ошибок (сводка главному админу в Telegram)
-    if (isReportableError(e)) void import('../lib/errorReporter').then((m) => m.reportError(e, 'проверка бланков')).catch(() => undefined);
+    if (isReportableError(e)) void import('../lib/errorReporterLite').then((m) => m.reportError(e, 'проверка бланков')).catch(() => undefined);
   };
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) errorRef.current?.scrollIntoView({ block: 'center' }); }, [error]);

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Send, Loader2, Check, ChevronDown } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { inBaseRegion } from '../lib/fnRegion';
 import { notifyError } from '../lib/errors';
 import type { ExportFile, ExportLanguage } from '../lib/docxExport';
 
@@ -33,7 +34,7 @@ export async function sendFileToTelegram(file: ExportFile, caption: string, batc
   form.append('fileName', file.fileName);
   form.append('caption', caption);
   if (batchId) form.append('batchId', batchId);
-  const { data, error } = await supabase.functions.invoke('send-to-telegram', { body: form });
+  const { data, error } = await supabase.functions.invoke(inBaseRegion('send-to-telegram'), { body: form });
   if (error) throw new Error(await functionErrorMessage(error));
   if (data?.error) throw new Error(data.error);
 }
