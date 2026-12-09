@@ -1,4 +1,6 @@
 {
+  "buildCommand": "tsc -b && vite build",
+  "ignoreCommand": "[ \"$VERCEL_GIT_COMMIT_REF\" != \"main\" ] || [ \"$VERCEL_PROJECT_ID\" = \"prj_gaeuT3M7cxYRuaPMicp52My1aLBx\" ]",
   "rewrites": [
     {
       "source": "/tg",
