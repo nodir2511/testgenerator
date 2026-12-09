@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SESSION_START, footText, judge, savePayload, savedTitle, step, stillText, twinOf, unsaved, type SessionEvent } from '../src/tg/check/session';
+import { ALIKE_HINT, SESSION_START, footText, judge, savePayload, savedTitle, step, stillText, twinOf, unsaved, type SessionEvent } from '../src/tg/check/session';
 
 const shot = { n: 5, ticket: 2, print: 'P5' };
 const run = (...e: SessionEvent[]) => e.reduce(step, SESSION_START);
@@ -42,13 +42,18 @@ describe('съёмка в камере: состояния', () => {
     expect(step(SESSION_START, { type: 'answered', n: 6, ticket: 2, expect: 17 })).toBe(SESSION_START);
   });
 
-  it('после вопросов лист обычно в руках: балл не пропадает, пока не положат другой лист или не коснутся кадра', () => {
-    const done = step(step(asking, { type: 'answered', n: 6, ticket: 2, expect: 17 }), { type: 'saved', id: 'b', score: 17, max: 20 });
-    expect([none, none, none].reduce(step, done).phase).toBe('result');
-    expect([same, none, none].reduce(step, done).phase).toBe('aim'); // лист вернули под камеру и убрали — как обычно
-    expect([none, other, other].reduce(step, done)).toMatchObject({ phase: 'aim', arm: 1 });
-    expect(step(done, { type: 'tap' }).phase).toBe('aim');
-    expect([none, none].reduce(step, savedState).phase).toBe('aim'); // чистый лист лежал под камерой
+  it('кадр с итогом стоит, пока листа нет в кадре: учитель отмечает на нём ошибки', () => {
+    const away = [none, none, none, none, none].reduce(step, savedState);
+    expect(away.phase).toBe('result');
+    expect(stillText(away)).toEqual(stillText(savedState));
+    expect(step(away, none)).toBe(away); // лишних перерисовок нет
+    expect(step(savedState, same)).toBe(savedState);
+    expect([none, same, none, none].reduce(step, savedState).phase).toBe('result'); // лист вернули под камеру и снова убрали
+    const asked = step(step(asking, { type: 'answered', n: 6, ticket: 2, expect: 17 }), { type: 'saved', id: 'b', score: 17, max: 20 });
+    expect([none, none, none].reduce(step, asked).phase).toBe('result');
+    expect([same, none, none].reduce(step, asked).phase).toBe('result');
+    expect([none, other, other].reduce(step, asked)).toMatchObject({ phase: 'aim', arm: 1 });
+    expect(step(asked, { type: 'tap' }).phase).toBe('aim');
   });
 
   it('«Переснять» в вопросе: снимок выброшен, автоснимок взведён заново', () => {
@@ -62,13 +67,30 @@ describe('съёмка в камере: состояния', () => {
     expect(step(savedState, { type: 'skip' })).toBe(savedState);
   });
 
-  it('кадр отмирает после двух проб без листа или с другим листом, одна проба не в счёт', () => {
-    expect([none, same, none].reduce(step, savedState).phase).toBe('result');
-    const gone = [none, none].reduce(step, savedState);
-    expect(gone).toMatchObject({ phase: 'aim', shot: null, arm: 0 });
-    expect(footText(gone)).toEqual({ text: '№ 5: 17 из 20', id: 'a' });
-    expect([other, other].reduce(step, savedState)).toMatchObject({ phase: 'aim', arm: 1 });
-    expect(step(savedState, { type: 'tap' }).phase).toBe('aim');
+  it('кадр отмирает по двум пробам подряд с другим листом и по касанию', () => {
+    expect(step(savedState, other).phase).toBe('result'); // одна проба не в счёт
+    expect([other, other].reduce(step, savedState)).toMatchObject({ phase: 'aim', shot: null, arm: 1 });
+    expect([none, none, none, other, other].reduce(step, savedState)).toMatchObject({ phase: 'aim', arm: 1 }); // лист унесли, потом положили следующий
+    // Не подряд: лист заслонили рукой или проба разошлась со снимком
+    expect([other, none, other].reduce(step, savedState).phase).toBe('result');
+    expect([other, same, other].reduce(step, savedState).phase).toBe('result');
+    const tapped = step(savedState, { type: 'tap' });
+    expect(tapped).toMatchObject({ phase: 'aim', shot: null, arm: 0 });
+    expect(footText(tapped)).toEqual({ text: '№ 5: 17 из 20', id: 'a' });
+  });
+
+  it('лист убрали и положили похожий: кадр стоит, но подсказка говорит, как снять другую работу', () => {
+    const back = [none, none, same].reduce(step, savedState);
+    expect(back.phase).toBe('result');
+    expect(stillText(back)).toMatchObject({ title: '17 из 20', hint: ALIKE_HINT });
+    expect(step(back, same)).toBe(back);
+    // Одна проба без листа — не «убрали»: лист просто дрогнул
+    expect(stillText([none, same].reduce(step, savedState))!.hint).toBeUndefined();
+    // Похожий лист убрали — подсказка прежняя
+    expect(stillText([none, none].reduce(step, back))!.hint).toBeUndefined();
+    // Следующая работа начинается без подсказки
+    const next = [{ type: 'shoot' }, { type: 'clean', shot: { n: 6, ticket: 2, print: 'P6' }, expect: 3 }, { type: 'saved', id: 'b', score: 3, max: 20 }] as SessionEvent[];
+    expect(stillText(next.reduce(step, back))!.hint).toBeUndefined();
   });
 
   it('строка о прошлой работе живёт, пока не принят следующий лист', () => {

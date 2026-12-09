@@ -3,7 +3,7 @@
 import type { Answers } from '../../../supabase/functions/_shared/omrScore';
 import type { KeySource } from './Review';
 
-/** aim — видео живое; reading — снимок читается; ask — учитель отвечает на вопросы по снимку; saving — лист уходит на сервер; result — кадр замер с баллом; failed — сохранить не удалось */
+/** aim — видео живое; reading — снимок читается; ask — учитель отвечает на вопросы по снимку; saving — лист уходит на сервер; result — кадр замер с баллом и стоит, пока не положат другой лист или не коснутся кадра; failed — сохранить не удалось */
 export type Phase = 'aim' | 'reading' | 'ask' | 'saving' | 'result' | 'failed';
 /** n — номер работы в съёмке; у листа с вопросами он выдаётся при сохранении (до того 0): выброшенный снимок не оставляет дыры в номерах */
 export interface ShotInfo { n: number; ticket: number | null; print: string }
@@ -21,10 +21,12 @@ export interface Session {
   expect: number;
   /** Сервер посчитал другой балл: ключ набора изменился после загрузки */
   keyChanged: boolean;
-  /** Сколько проб подряд листа нет или в кадре другой лист */
+  /** Сколько проб подряд в кадре другой лист */
   away: number;
-  /** Лист сохранён после вопросов и, скорее всего, в руках учителя: пробы без листа кадр не размораживают, пока лист не увидели снова */
-  hold: boolean;
+  /** Сколько проб подряд листа в кадре нет (не больше AWAY_PROBES) */
+  gone: number;
+  /** Лист убирали, и в кадре снова лист, похожий на снятый: тот же или почти такая же работа — на кадре подсказка, как её снять */
+  back: boolean;
   /** Последняя сохранённая работа — строка под живым кадром, пока не принят следующий лист */
   last: SavedRef | null;
   /** Отпечаток прошлого принятого снимка: автоснимок того же листа ничего не делает */
@@ -33,9 +35,11 @@ export interface Session {
   arm: number;
 }
 
-export const SESSION_START: Session = { phase: 'aim', shot: null, saved: null, note: '', expect: 0, keyChanged: false, away: 0, hold: false, last: null, lastPrint: '', arm: 0 };
-/** Столько проб подряд без листа (или с другим листом) — и кадр отмирает */
+export const SESSION_START: Session = { phase: 'aim', shot: null, saved: null, note: '', expect: 0, keyChanged: false, away: 0, gone: 0, back: false, last: null, lastPrint: '', arm: 0 };
+/** Столько проб подряд с другим листом — и кадр отмирает; столько же проб без листа — лист убрали */
 export const AWAY_PROBES = 2;
+/** Под итогом на замершем кадре, когда лист убирали и положили похожий (одна строка и на телефоне, повёрнутом набок) */
+export const ALIKE_HINT = 'Это другая работа? Нажмите кнопку съёмки';
 
 export type SessionEvent =
   | { type: 'shoot' }
@@ -54,7 +58,7 @@ export type SessionEvent =
   | { type: 'undone'; id: string }
   | { type: 'closed' };
 
-const live = (s: Session): Session => ({ ...s, phase: 'aim', shot: null, saved: null, note: '', away: 0, hold: false });
+const live = (s: Session): Session => ({ ...s, phase: 'aim', shot: null, saved: null, note: '', away: 0, gone: 0, back: false });
 
 /** Событие, которому в этой фазе не место (запоздалый ответ сервера, двойное нажатие), возвращает то же состояние */
 export function step(s: Session, e: SessionEvent): Session {
@@ -69,7 +73,7 @@ export function step(s: Session, e: SessionEvent): Session {
     case 'ask':
       return s.phase === 'reading' ? { ...s, phase: 'ask', shot: { n: 0, ticket: null, print: e.print }, lastPrint: e.print, last: null } : s;
     case 'answered':
-      return s.phase === 'ask' && s.shot ? { ...s, phase: 'saving', shot: { ...s.shot, n: e.n, ticket: e.ticket }, expect: e.expect, keyChanged: false, hold: true } : s;
+      return s.phase === 'ask' && s.shot ? { ...s, phase: 'saving', shot: { ...s.shot, n: e.n, ticket: e.ticket }, expect: e.expect, keyChanged: false } : s;
     case 'skip':
       // «Не сохранять»: лист ещё под камерой, отпечаток остаётся — сам он снова не снимется
       return s.phase === 'ask' ? live(s) : s;
@@ -89,11 +93,17 @@ export function step(s: Session, e: SessionEvent): Session {
       return s.phase === 'result' ? live(s) : s;
     case 'probe': {
       if (s.phase !== 'result') return s;
-      if (e.seen === 'same') return s.away || s.hold ? { ...s, away: 0, hold: false } : s;
-      if (e.seen === 'none' && s.hold) return s;
+      // Листа нет или он тот же: кадр с итогом стоит — учитель отмечает на листе ошибки. Счёт «другого листа» начинается заново
+      if (e.seen !== 'other') {
+        const gone = e.seen === 'none' ? Math.min(AWAY_PROBES, s.gone + 1) : 0;
+        // Проба уменьшенного кадра не отличит прежний лист от почти такой же работы: кадр не трогаем, но подсказываем
+        const back = e.seen === 'none' ? s.back && gone < AWAY_PROBES : s.back || s.gone >= AWAY_PROBES;
+        return s.away || gone !== s.gone || back !== s.back ? { ...s, away: 0, gone, back } : s;
+      }
       const away = s.away + 1;
       if (away < AWAY_PROBES) return { ...s, away };
-      return { ...live(s), arm: s.arm + (e.seen === 'other' ? 1 : 0) };
+      // Положили следующий лист, не касаясь экрана: кадр оживает, автоснимок взводится
+      return { ...live(s), arm: s.arm + 1 };
     }
     case 'undone': {
       if (s.saved?.id !== e.id && s.last?.id !== e.id) return s;
@@ -121,7 +131,8 @@ export function twinOf<T extends { print?: string }>(prior: T[], print: string):
   return (print && prior.find((p) => p.print === print)) || null;
 }
 
-export interface StillText { tone: 'busy' | 'ok' | 'warn' | 'error'; title: string; sub: string; locked: boolean; buttons: Array<'undo' | 'retry' | 'retake'> }
+/** hint — строка под кнопками вместо обычной «Положите следующий лист…» */
+export interface StillText { tone: 'busy' | 'ok' | 'warn' | 'error'; title: string; sub: string; locked: boolean; buttons: Array<'undo' | 'retry' | 'retake'>; hint?: string }
 
 const about = (n: number, ticket: number | null) => `№ ${n}${ticket === null ? '' : ` · вариант ${ticket}`}`;
 
@@ -138,6 +149,7 @@ export function stillText(s: Session): StillText | null {
     sub: s.keyChanged ? `${who} · ключ на сервере изменился, балл посчитан по нему` : who,
     locked: false,
     buttons: ['undo'],
+    ...(s.back ? { hint: ALIKE_HINT } : {}),
   };
 }
 

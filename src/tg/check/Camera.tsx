@@ -26,6 +26,8 @@ export interface Still {
   /** Касание кадра и кнопка съёмки не работают: идёт сохранение или оно не удалось */
   locked: boolean;
   actions: Array<{ label: string; run: () => void }>;
+  /** Строка под кнопками незапертого кадра; без неё — «Положите следующий лист или коснитесь кадра» */
+  hint?: string;
   /** Вопрос учителю по снимку — показывается вместо заголовка и кнопок */
   body?: ReactNode;
   /** Пока вопрос не решён, «Галерея» и «Готово» выключены: выход из вопроса — его собственные кнопки */
@@ -240,7 +242,7 @@ export function Camera({ layouts, label, counts, last, onShot, onGallery, onClos
                   {still.actions.map((a) => <button key={a.label} onClick={(e) => { e.stopPropagation(); a.run(); }}>{a.label}</button>)}
                 </div>
               )}
-              {!still.locked && <small>Положите следующий лист или коснитесь кадра</small>}
+              {!still.locked && <small>{still.hint ?? 'Положите следующий лист или коснитесь кадра'}</small>}
             </div>
           ) : (
             <div className={`ck-cam-note ${reading ? '' : said?.tone ?? ''}`} role="status">

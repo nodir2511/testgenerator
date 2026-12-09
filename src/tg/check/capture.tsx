@@ -261,7 +261,7 @@ export function QueueCapture({ api, src, done, loadDigits, queue, live, setLive,
       />
     ),
   } : text && {
-    view: stillView, tone: text.tone, title: text.title, sub: oops || text.sub, big: !!session.saved, locked: text.locked,
+    view: stillView, tone: text.tone, title: text.title, sub: oops || text.sub, big: !!session.saved, locked: text.locked, hint: text.hint,
     actions: text.buttons.map((b) => (
       b === 'undo' ? { label: 'Отменить', run: () => { if (session.saved) undo(session.saved.id); } }
         : b === 'retry' ? { label: 'Повторить', run: () => { dispatch({ type: 'retry' }); void save(); } }
