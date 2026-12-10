@@ -8,6 +8,9 @@
 -- Набор с запуском менять нельзя: update_batch_questions отказывает (см. update_batch_questions.sql и security_round5.sql).
 -- Сессия: ученики заходят в «зал ожидания», автор нажимает «Начать» (exam_session_start) — у всех общий старт
 -- (session_start_at) и общий срок (session_start_at + duration_min). Вариант до старта может сменить автор.
+-- Режим «Домашка» (mode = 'homework'): общей сессии нет, у каждой попытки свой срок — с нажатия «Начать билет»
+-- (started_at) до deadline_at. Когда попытка «идёт», решают exam_attempt_begin_at / exam_attempt_end_at.
+-- Поля срока домашки, приглашения и функции домашки — в exam_homework.sql (запускать после этого файла).
 -- Повторный запуск безопасен.
 -- Применить: supabase db query --linked -f supabase/sql/exam_links.sql
 
@@ -57,6 +60,16 @@ do $$
 begin
   if not exists (select 1 from pg_constraint where conname = 'exam_links_duration_check' and conrelid = 'public.exam_links'::regclass) then
     alter table public.exam_links add constraint exam_links_duration_check check (duration_min between 5 and 45);
+  end if;
+end $$;
+
+-- Режим запуска: class — «В классе» (зал ожидания, «Начать», общий срок), homework — «Домашка» (свой срок у попытки).
+-- Поле здесь, а не в exam_homework.sql: на нём стоят проверки «попытка идёт» ниже.
+alter table public.exam_links add column if not exists mode text not null default 'class';
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'exam_links_mode_check' and conrelid = 'public.exam_links'::regclass) then
+    alter table public.exam_links add constraint exam_links_mode_check check (mode in ('class', 'homework'));
   end if;
 end $$;
 
@@ -151,8 +164,33 @@ create policy "Просмотр попыток своих запусков" on p
       and (l.created_by = (select auth.uid()) or (select public.is_owner()))
   ));
 
--- Создать запуск набора: автор набора или главный админ, набор не кластерный
-create or replace function public.exam_link_create(p_batch_id uuid)
+-- Начало и конец идущей попытки (внутренние: их вызывают функции этого файла и exam_homework.sql, снаружи — только
+-- сервисный ключ). «В классе» — общая сессия: session_start_at .. session_start_at + duration_min (пусто — сессия
+-- не начата, попытка не идёт). «Домашка» — своё время попытки: started_at .. deadline_at (started_at + duration_min).
+-- Закрытие ссылки (closed_at, closes_at) проверяют сами вызывающие, как и раньше.
+create or replace function public.exam_attempt_begin_at(l public.exam_links, a public.exam_attempts)
+returns timestamptz
+language sql
+immutable
+set search_path = public
+as $$
+  select case when l.mode = 'homework' then a.started_at else l.session_start_at end;
+$$;
+
+create or replace function public.exam_attempt_end_at(l public.exam_links, a public.exam_attempts)
+returns timestamptz
+language sql
+immutable
+set search_path = public
+as $$
+  select case when l.mode = 'homework' then a.deadline_at
+              else l.session_start_at + make_interval(mins => l.duration_min) end;
+$$;
+
+-- Новый запуск набора с проверками и свободным 6-значным кодом (внутренняя: вызывают exam_link_create и
+-- exam_homework_create). Автор набора или главный админ, набор не кластерный. Запуск создаётся в режиме «В классе»;
+-- поля домашки дописывает exam_homework_create.
+create or replace function public.exam_link_insert(p_batch_id uuid, p_closes_at timestamptz)
 returns public.exam_links
 language plpgsql
 security definer
@@ -181,13 +219,25 @@ begin
     end loop;
     begin
       insert into public.exam_links (code, batch_id, created_by, closes_at)
-      values (v_code, p_batch_id, auth.uid(), now() + interval '24 hours')
+      values (v_code, p_batch_id, auth.uid(), p_closes_at)
       returning * into r;
       return r;
     exception when unique_violation then
       null; -- такой код уже есть, пробуем другой
     end;
   end loop;
+end;
+$$;
+
+-- Создать запуск набора «В классе»: автор набора или главный админ, набор не кластерный; ссылка живёт 24 часа
+create or replace function public.exam_link_create(p_batch_id uuid)
+returns public.exam_links
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return public.exam_link_insert(p_batch_id, now() + interval '24 hours');
 end;
 $$;
 
@@ -212,8 +262,8 @@ $$;
 
 -- Сохранить один ответ ученика (вызывает только tg-exam сервисным ключом).
 -- Одно атомарное обновление: ответ дописывается к уже сохранённым (два сохранения подряд не теряют друг друга),
--- и только пока попытка идёт: не сдана, сессия запущена и идёт (session_start_at <= now < session_start_at + duration_min),
--- ссылка не закрыта и не истекла. null стирает ответ.
+-- и только пока попытка идёт: не сдана, её время идёт (exam_attempt_begin_at <= now < exam_attempt_end_at: в классе —
+-- общая сессия, в домашке — свой срок попытки), ссылка не закрыта и не истекла. null стирает ответ.
 -- Возвращает, записан ли ответ.
 create or replace function public.exam_attempt_save(p_attempt_id uuid, p_tq_id text, p_answer jsonb)
 returns boolean
@@ -234,9 +284,8 @@ begin
      and l.code = a.code
      and a.finished_at is null
      and not (a.burned ? p_tq_id) -- вопрос сгорел при выходе из билета
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now();
   get diagnostics n = row_count;
@@ -264,9 +313,8 @@ begin
      and l.code = a.code
      and a.finished_at is null
      and p_tq_id is not null
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now()
   returning a.burned into r;
@@ -274,8 +322,9 @@ begin
 end;
 $$;
 
--- Сдать попытку (вызывает только tg-exam сервисным ключом): finished_at = раньшее из «сейчас», конца сессии
--- (session_start_at + duration_min, если сессия запущена) и закрытия ссылки. После этого exam_attempt_save ответы не меняет, поэтому балл, посчитанный по возвращённым
+-- Сдать попытку (вызывает только tg-exam сервисным ключом): finished_at = раньшее из «сейчас», конца попытки
+-- (exam_attempt_end_at: в классе — session_start_at + duration_min, если сессия запущена; в домашке — deadline_at)
+-- и закрытия ссылки. После этого exam_attempt_save ответы не меняет, поэтому балл, посчитанный по возвращённым
 -- ответам, всегда соответствует сохранённым. Уже сданная попытка не меняется — возвращаются её ответы;
 -- нет попытки — null. Незавершённый уход со страницы (away_since) закрывается моментом сдачи.
 create or replace function public.exam_attempt_close(p_attempt_id uuid)
@@ -287,21 +336,24 @@ as $$
 declare
   r jsonb;
 begin
+  -- Конец попытки зависит и от самой попытки (deadline_at в домашке), а на обновляемую строку нельзя сослаться
+  -- из FROM, поэтому момент сдачи считается прямо в SET (одно и то же выражение дважды).
   update public.exam_attempts a
-     set finished_at = f.at,
+     set finished_at = least(
+           now(),
+           coalesce(public.exam_attempt_end_at(l, a), 'infinity'::timestamptz),
+           coalesce(l.closed_at, 'infinity'::timestamptz)
+         ),
          away_ms = a.away_ms + case
            when a.away_since is null then 0
-           else greatest(0, (extract(epoch from (f.at - a.away_since)) * 1000)::bigint)
+           else greatest(0, (extract(epoch from (least(
+             now(),
+             coalesce(public.exam_attempt_end_at(l, a), 'infinity'::timestamptz),
+             coalesce(l.closed_at, 'infinity'::timestamptz)
+           ) - a.away_since)) * 1000)::bigint)
          end,
          away_since = null
     from public.exam_links l
-   cross join lateral (
-     select least(
-       now(),
-       coalesce(l.session_start_at + make_interval(mins => l.duration_min), 'infinity'::timestamptz),
-       coalesce(l.closed_at, 'infinity'::timestamptz)
-     ) as at
-   ) f
    where a.id = p_attempt_id
      and l.code = a.code
      and a.finished_at is null
@@ -318,7 +370,7 @@ $$;
 --   away_since = сейчас, away_count + 1. Повторный уход без возвращения ничего не меняет.
 -- p_away = false: возвращение. Уход был записан — к away_ms добавляется время по часам базы. Не был (сообщение об уходе
 --   не дошло: не было связи) и p_ms > 0 — уход засчитывается сейчас: away_count + 1, а длительность берётся у клиента,
---   но не больше времени от старта сессии.
+--   но не больше времени от начала попытки (в классе — старт сессии, в домашке — «Начать билет»).
 -- Возвращает, изменилась ли попытка.
 create or replace function public.exam_attempt_focus(p_attempt_id uuid, p_away boolean, p_ms bigint default null)
 returns boolean
@@ -337,16 +389,15 @@ begin
        and l.code = a.code
        and a.finished_at is null
        and a.away_since is null
-       and l.session_start_at is not null
-       and now() >= l.session_start_at
-       and now() < l.session_start_at + make_interval(mins => l.duration_min)
+       and now() >= public.exam_attempt_begin_at(l, a)
+       and now() < public.exam_attempt_end_at(l, a)
        and l.closed_at is null
        and l.closes_at > now();
   else
     update public.exam_attempts a
        set away_ms = a.away_ms + case
              when a.away_since is not null then greatest(0, (extract(epoch from (now() - a.away_since)) * 1000)::bigint)
-             else least(p_ms, greatest(0, (extract(epoch from (now() - l.session_start_at)) * 1000)::bigint))
+             else least(p_ms, greatest(0, (extract(epoch from (now() - public.exam_attempt_begin_at(l, a))) * 1000)::bigint))
            end,
            away_count = a.away_count + case when a.away_since is null then 1 else 0 end,
            away_since = null
@@ -354,8 +405,7 @@ begin
      where a.id = p_attempt_id
        and l.code = a.code
        and a.finished_at is null
-       and l.session_start_at is not null
-       and now() >= l.session_start_at
+       and now() >= public.exam_attempt_begin_at(l, a)
        and (a.away_since is not null or coalesce(p_ms, 0) > 0);
   end if;
   get diagnostics n = row_count;
@@ -390,9 +440,8 @@ begin
      and l.code = a.code
      and l.away_strict
      and a.finished_at is null
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now()
      and (a.away_count - a.away_base_count >= p_max_count
@@ -421,9 +470,8 @@ begin
    where a.id = p_attempt_id
      and l.code = a.code
      and a.finished_at is null
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now();
   get diagnostics n = row_count;
@@ -448,9 +496,8 @@ begin
    where a.id = p_attempt_id
      and l.code = a.code
      and a.finished_at is null
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now()
   returning a.pos into r;
@@ -459,7 +506,8 @@ end;
 $$;
 
 -- Вернуть в билет ученика, которого закрыло правило о выходах (ложное срабатывание: звонок, шторка уведомлений):
--- автор запуска или главный админ, и только пока сессия идёт. Ответы остаются, балл стирается (посчитается при сдаче),
+-- автор запуска или главный админ, и только пока время попытки идёт (в классе — сессия, в домашке — до deadline_at
+-- попытки и до выдачи итогов). Ответы остаются, балл стирается (посчитается при сдаче),
 -- счётчики выходов видны как были, но правило начинает счёт заново (away_base_*), замер окна — тоже (win_epoch).
 create or replace function public.exam_attempt_reopen(p_attempt_id uuid)
 returns void
@@ -480,9 +528,15 @@ begin
   if a.away_closed_at is null or a.finished_at is null then
     raise exception 'Этот билет не закрыт за выходы';
   end if;
-  if l.closed_at is not null or l.closes_at <= now() or l.session_start_at is null
-     or now() >= l.session_start_at + make_interval(mins => l.duration_min) then
+  if l.closed_at is not null or l.closes_at <= now() or public.exam_attempt_end_at(l, a) is null
+     or now() >= public.exam_attempt_end_at(l, a) then
     raise exception 'Сессия уже закончилась — вернуть в билет нельзя';
+  end if;
+  if l.mode = 'homework' then
+    -- results_sent_at есть только после exam_homework.sql (как и сами домашки), поэтому проверка — во вложенном if
+    if l.results_sent_at is not null then
+      raise exception 'Итоги уже выданы — вернуть в билет нельзя';
+    end if;
   end if;
   update public.exam_attempts
      set finished_at = null, score = null, max_score = null, away_closed_at = null, away_since = null,
@@ -544,6 +598,7 @@ begin
   if l.created_by is distinct from auth.uid() and not public.is_owner() then
     raise exception 'Начать сессию может только автор запуска';
   end if;
+  if l.mode = 'homework' then raise exception 'У домашки нет общего начала: каждый ученик начинает сам'; end if;
   if l.session_start_at is not null then return l; end if;
   if l.closed_at is not null or l.closes_at <= now() then raise exception 'Запуск закрыт'; end if;
   if p_minutes is null or p_minutes < 5 or p_minutes > 45 then raise exception 'Длительность от 5 до 45 минут'; end if;
@@ -562,7 +617,8 @@ begin
 end;
 $$;
 
--- Сменить вариант ученика до начала сессии: автор запуска или главный админ, билет — из набора запуска
+-- Сменить вариант ученика до начала сессии: автор запуска или главный админ, билет — из набора запуска.
+-- В домашке вариант случайный и попытка сразу идёт — менять нельзя.
 create or replace function public.exam_attempt_set_variant(p_attempt_id uuid, p_ticket_id uuid)
 returns void
 language plpgsql
@@ -579,6 +635,7 @@ begin
   if l.created_by is distinct from auth.uid() and not public.is_owner() then
     raise exception 'Сменить вариант может только автор запуска';
   end if;
+  if l.mode = 'homework' then raise exception 'В домашке вариант выбирается случайно — сменить нельзя'; end if;
   if l.session_start_at is not null or a.finished_at is not null then
     raise exception 'Сменить вариант можно только до начала сессии';
   end if;
@@ -636,8 +693,9 @@ begin
 end;
 $$;
 
--- Сигнал связи от страницы билета (раз в 15 с), только в идущей сессии. Разрыв с прошлого сигнала больше p_gap_ms,
--- не объяснённый записанными уходами (законченными с прошлого сигнала и идущим сейчас), — «не на связи».
+-- Сигнал связи от страницы билета (раз в 15 с), только пока попытка идёт (в классе — сессия, в домашке — свой срок).
+-- Разрыв с прошлого сигнала больше p_gap_ms, не объяснённый записанными уходами (законченными с прошлого сигнала
+-- и идущим сейчас), — «не на связи».
 create or replace function public.exam_attempt_ping(p_attempt_id uuid, p_gap_ms bigint)
 returns void
 language plpgsql
@@ -648,22 +706,21 @@ declare
   r record;
   gap bigint := 0;
 begin
-  select a.last_seen_at, a.away_ms, a.seen_away_ms, a.away_since, l.session_start_at
+  select a.last_seen_at, a.away_ms, a.seen_away_ms, a.away_since, public.exam_attempt_begin_at(l, a) as begin_at
     into r
     from public.exam_attempts a
     join public.exam_links l on l.code = a.code
    where a.id = p_attempt_id
      and a.finished_at is null
-     and l.session_start_at is not null
-     and now() >= l.session_start_at
-     and now() < l.session_start_at + make_interval(mins => l.duration_min)
+     and now() >= public.exam_attempt_begin_at(l, a)
+     and now() < public.exam_attempt_end_at(l, a)
      and l.closed_at is null
      and l.closes_at > now()
      for update of a;
   if not found then return; end if;
   if r.last_seen_at is not null then
     gap := greatest(0,
-      (extract(epoch from (now() - greatest(r.last_seen_at, r.session_start_at))) * 1000)::bigint
+      (extract(epoch from (now() - greatest(r.last_seen_at, r.begin_at))) * 1000)::bigint
       - greatest(0, r.away_ms - r.seen_away_ms)
       - coalesce((extract(epoch from (now() - r.away_since)) * 1000)::bigint, 0));
   end if;
@@ -749,6 +806,12 @@ grant execute on function public.exam_attempt_burn(uuid, text) to service_role;
 revoke all on function public.exam_attempt_win_reset(uuid) from public, anon;
 grant execute on function public.exam_attempt_win_reset(uuid) to authenticated;
 
+revoke all on function public.exam_attempt_begin_at(public.exam_links, public.exam_attempts) from public, anon, authenticated;
+grant execute on function public.exam_attempt_begin_at(public.exam_links, public.exam_attempts) to service_role;
+revoke all on function public.exam_attempt_end_at(public.exam_links, public.exam_attempts) from public, anon, authenticated;
+grant execute on function public.exam_attempt_end_at(public.exam_links, public.exam_attempts) to service_role;
+revoke all on function public.exam_link_insert(uuid, timestamptz) from public, anon, authenticated;
+grant execute on function public.exam_link_insert(uuid, timestamptz) to service_role;
 revoke all on function public.exam_link_create(uuid) from public, anon;
 grant execute on function public.exam_link_create(uuid) to authenticated;
 revoke all on function public.exam_link_close(text) from public, anon;

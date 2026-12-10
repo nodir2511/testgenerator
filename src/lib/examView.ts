@@ -2,9 +2,13 @@
 import { isPhonePlatform, OFFLINE_GAP_MS } from '../../supabase/functions/_shared/exam';
 import { PHONE_SIDE_MAX } from '../exam/windowGuard';
 
-type Finishable = { finished_at: string | null };
-/** Поля запуска, от которых зависит время: старт и длительность задаёт преподаватель, конец общий для класса */
-export interface SessionLinkTimes { session_start_at: string | null; duration_min: number; closed_at: string | null; closes_at: string }
+type Finishable = { finished_at: string | null; /** Конец попытки домашки (у «В классе» не используется) */ deadline_at?: string | null };
+/** Режим запуска: «В классе» (общий старт по «Начать») или «Домашка» (срок, каждый начинает сам) */
+export type LinkMode = 'class' | 'homework';
+/** Поля домашки у запуска; у «В классе» пусты */
+export interface HomeworkLinkFields { mode?: LinkMode | null; opens_at?: string | null; starts_until?: string | null; results_sent_at?: string | null }
+/** Поля запуска, от которых зависит время: «В классе» — старт и длительность задаёт преподаватель, конец общий для класса; домашка — свой конец у каждой попытки */
+export interface SessionLinkTimes extends HomeworkLinkFields { session_start_at: string | null; duration_min: number; closed_at: string | null; closes_at: string }
 export type LinkState = 'waiting' | 'open' | 'closed' | 'expired';
 /** not_started — попытку закрыли в ожидании (до старта сессии): ученик не писал билет */
 export type AttemptState = 'finished' | 'running' | 'timeout' | 'not_started';
@@ -24,11 +28,34 @@ export function buildExamUrl(bot: string | undefined, code: string): string {
   return bot ? `https://t.me/${bot}?start=exam_${code}` : '';
 }
 
-/** waiting — преподаватель ещё не нажал «Начать»; open — сессия начата; closed/expired — приём окончен */
-export function linkState(l: { closed_at: string | null; closes_at: string; session_start_at: string | null }, now: number): LinkState {
+export const isHomework = (l: { mode?: string | null } | null | undefined): boolean => l?.mode === 'homework';
+
+/**
+ * waiting — преподаватель ещё не нажал «Начать»; open — сессия начата; closed/expired — приём окончен.
+ * Домашка зала ожидания не знает: до конца она «идёт» (в том числе до начала срока), а после выдачи итогов — закрыта.
+ */
+export function linkState(l: { closed_at: string | null; closes_at: string; session_start_at: string | null } & HomeworkLinkFields, now: number): LinkState {
   if (l.closed_at) return 'closed';
   if (Date.parse(l.closes_at) <= now) return 'expired';
+  if (isHomework(l)) return l.results_sent_at ? 'closed' : 'open';
   return l.session_start_at ? 'open' : 'waiting';
+}
+
+/** Этап домашки: scheduled — срок ещё не начался; open — можно начать; finishing — начать уже нельзя, начавшие дописывают; over — всё кончено */
+export type HomeworkStage = 'scheduled' | 'open' | 'finishing' | 'over';
+export function homeworkStage(l: { closed_at: string | null; closes_at: string; session_start_at: string | null } & HomeworkLinkFields, now: number): HomeworkStage {
+  if (linkState(l, now) !== 'open') return 'over';
+  if (l.opens_at && now < Date.parse(l.opens_at)) return 'scheduled';
+  if (l.starts_until && now < Date.parse(l.starts_until)) return 'open';
+  return 'finishing';
+}
+
+/** У домашки каждая попытка — настоящий старт ученика (записавшиеся заранее лежат в exam_invites): сдачу считаем от начала времён */
+export const HOMEWORK_FROM = '1970-01-01T00:00:00.000Z';
+
+/** Начало, от которого сдача считается «внутри сессии» (finishedInSession, разбор, Excel, «быстро»): у домашки — все попытки */
+export function sessionStartFor(l: { session_start_at: string | null } & HomeworkLinkFields): string | null {
+  return isHomework(l) ? HOMEWORK_FROM : l.session_start_at;
 }
 
 /** Конец сессии класса: старт + минуты, но не позже закрытия и срока ссылки; null, пока сессия не начата */
@@ -37,6 +64,18 @@ export function sessionEndOf(l: SessionLinkTimes): string | null {
   const start = Date.parse(l.session_start_at);
   if (Number.isNaN(start)) return null;
   const end = start + l.duration_min * 60_000;
+  const at = (v: string | null | undefined) => {
+    const t = v ? Date.parse(v) : NaN;
+    return Number.isNaN(t) ? Infinity : t;
+  };
+  return new Date(Math.min(end, at(l.closed_at), at(l.closes_at))).toISOString();
+}
+
+/** Конец одной попытки: «В классе» — общий конец сессии; домашка — свой deadline_at, но не позже закрытия и срока ссылки */
+export function attemptEndOf(a: { deadline_at?: string | null }, l: SessionLinkTimes): string | null {
+  if (!isHomework(l)) return sessionEndOf(l);
+  const end = a.deadline_at ? Date.parse(a.deadline_at) : NaN;
+  if (Number.isNaN(end)) return null;
   const at = (v: string | null | undefined) => {
     const t = v ? Date.parse(v) : NaN;
     return Number.isNaN(t) ? Infinity : t;
@@ -64,9 +103,9 @@ export interface AttemptCounts { finished: number; running: number; timeout: num
 
 export function countAttempts(attempts: Finishable[], now: number, link: SessionLinkTimes): AttemptCounts {
   const c: AttemptCounts = { finished: 0, running: 0, timeout: 0, notStarted: 0 };
-  const end = sessionEndOf(link);
+  const start = sessionStartFor(link);
   for (const a of attempts) {
-    const s = attemptState(a, now, end, link.session_start_at);
+    const s = attemptState(a, now, attemptEndOf(a, link), start);
     if (s === 'not_started') c.notStarted++; else c[s]++;
   }
   return c;
@@ -318,8 +357,10 @@ export interface AttemptInput extends Finishable, AwayFields, GuardFields {
   max_score: number | null;
   /** Попытки скопировать текст билета */
   copy_count?: number | null;
-  /** Не используется: срок общий для класса (см. sessionEndOf) */
+  /** Конец попытки домашки (started_at + минуты); у «В классе» не используется — срок общий для класса (см. sessionEndOf) */
   deadline_at?: string | null;
+  /** Аккаунт Telegram ученика: по нему приглашённые без попытки отделяются от начавших */
+  tg_user_id?: number | string | null;
   /** Когда ученик вошёл (в зал ожидания или сразу в идущую сессию) */
   started_at?: string | null;
   /** Последний замер окна Telegram с телефона ученика (windowNote) */
@@ -359,22 +400,25 @@ export interface AttemptRowView {
 
 /** fast — кто сдал подозрительно быстро (fastFinishIds по всем попыткам запуска); без него признак не ставится */
 export function mapAttemptRow(a: AttemptInput, now: number, link: SessionLinkTimes, fast?: ReadonlySet<string>): AttemptRowView {
-  const end = sessionEndOf(link);
-  const status = attemptState(a, now, end, link.session_start_at);
+  const hw = isHomework(link);
+  const end = attemptEndOf(a, link);
+  const start = sessionStartFor(link);
+  const status = attemptState(a, now, end, start);
   // Не сдана, но время вышло: сервер засчитывает такую попытку по сохранённым ответам при ближайшем обращении
-  const note = status === 'running' ? (end ? `идёт, осталось ${remainingMinutes(end, now)} мин` : 'ждёт начала')
+  const note = status === 'running' ? (end ? `идёт, осталось ${remainingMinutes(end, now)} мин` : hw ? 'идёт' : 'ждёт начала')
     : status === 'timeout' ? 'время вышло, баллы появятся после подсчёта'
     : status === 'not_started' ? 'не начал' : '';
   const away = awayView(a, status, now);
   const offline = offlineView(a, status, now);
   // Замер окна: у идущего — что сейчас, у сданного — в каком окне сдавал; у не начавшего он ни о чём не говорит
   const win = status === 'not_started' ? '' : windowNote(a.client_info, a.platform);
-  const took = status === 'finished' && !a.away_closed_at ? attemptDurationMs(a, link.session_start_at) : null;
+  const took = status === 'finished' && !a.away_closed_at ? attemptDurationMs(a, start) : null;
   return {
     away: away.text,
     awayNow: away.now,
     copy: (a.copy_count ?? 0) > 0 ? timesRu(a.copy_count ?? 0) : '',
-    canReopen: !!a.away_closed_at && !!a.finished_at && end !== null && Date.parse(end) > now,
+    // Домашка: только до своего конца попытки и пока итоги не выданы
+    canReopen: !!a.away_closed_at && !!a.finished_at && end !== null && Date.parse(end) > now && !(hw && link.results_sent_at),
     offline: offline.text,
     offlineNow: offline.now,
     device: [deviceView(a), win].filter(Boolean).join(' · '),
@@ -474,4 +518,116 @@ export function friendlyReviewError(msg: string, status?: number): string {
   if (status === 409 || /Сначала закройте/.test(msg)) return 'Сначала закройте запуск — разбор отправляется после закрытия.';
   if (/Failed to send|fetch|network/i.test(msg)) return 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.';
   return msg;
+}
+
+// ---------------- Домашка: срок, приглашённые, шапка ----------------
+
+/** Срок домашки не длиннее 24 часов, начало не позже чем через 7 дней; по умолчанию — сейчас и +3 часа */
+export const HOMEWORK_MAX_HOURS = 24;
+export const HOMEWORK_AHEAD_DAYS = 7;
+export const HOMEWORK_DEFAULT_HOURS = 3;
+const HOUR_MS = 3_600_000;
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/** Значение поля «дата и время» браузера (datetime-local) по местному времени: «2026-12-12T15:05» */
+export function toLocalInput(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/** Обратно из поля datetime-local (местное время); пусто или нераспознано — null */
+export function fromLocalInput(v: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v.trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** «12.12 15:00» по времени браузера */
+export function shortWhen(iso: string | null | undefined): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(t)) return '';
+  const d = new Date(t);
+  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/**
+ * Проверка срока домашки перед запуском. Начало в прошлом — значит «сейчас» (opensAt в ответе уже поправлен).
+ * error — понятная подсказка преподавателю; null — можно запускать.
+ */
+export function homeworkWindowCheck(opensAt: Date, startsUntil: Date, now: number): { opensAt: Date; error: string | null } {
+  const o = opensAt.getTime(), u = startsUntil.getTime();
+  if (Number.isNaN(o) || Number.isNaN(u)) return { opensAt, error: 'Укажите дату и время начала и конца срока' };
+  const start = new Date(Math.max(o, now));
+  const s = start.getTime();
+  if (s > now + HOMEWORK_AHEAD_DAYS * 24 * HOUR_MS) return { opensAt: start, error: `Начало срока — не позже чем через ${HOMEWORK_AHEAD_DAYS} дней` };
+  if (u <= s) return { opensAt: start, error: 'Конец срока должен быть позже начала' };
+  if (u - s > HOMEWORK_MAX_HOURS * HOUR_MS) return { opensAt: start, error: `Срок не длиннее ${HOMEWORK_MAX_HOURS} часов: сдвиньте конец ближе к началу` };
+  return { opensAt: start, error: null };
+}
+
+/** Проверка нового конца срока при «Продлить срок»; null — можно сохранять */
+export function homeworkExtendError(l: { opens_at?: string | null; starts_until?: string | null }, next: Date, now: number): string | null {
+  const t = next.getTime();
+  if (Number.isNaN(t)) return 'Укажите новый конец срока';
+  const prev = l.starts_until ? Date.parse(l.starts_until) : NaN;
+  if (!Number.isNaN(prev) && t <= prev) return `Новый конец должен быть позже нынешнего (${shortWhen(l.starts_until)})`;
+  if (t <= now) return 'Новый конец должен быть позже текущего времени';
+  const opens = l.opens_at ? Date.parse(l.opens_at) : NaN;
+  if (!Number.isNaN(opens) && t - opens > HOMEWORK_MAX_HOURS * HOUR_MS) {
+    return `Срок не длиннее ${HOMEWORK_MAX_HOURS} часов от начала: не позже ${shortWhen(new Date(opens + HOMEWORK_MAX_HOURS * HOUR_MS).toISOString())}`;
+  }
+  return null;
+}
+
+/** Приглашённый или записавшийся на домашку (exam_invites) */
+export interface InviteLike { tgUserId: string; name: string; source: 'invited' | 'registered' }
+export interface InviteRowView { id: string; name: string; note: string; source: 'invited' | 'registered' }
+
+export const INVITED_NOTE = 'Приглашён, не начинал';
+export const REGISTERED_NOTE = 'Записался, не начинал';
+
+/** Строки таблицы для тех, кто приглашён или записался, но билет ещё не начал; по имени */
+export function pendingInvites(invites: InviteLike[], attempts: Array<{ tg_user_id?: number | string | null }>): InviteRowView[] {
+  const started = new Set(attempts.map((a) => (a.tg_user_id == null ? '' : String(a.tg_user_id))));
+  return invites
+    .filter((i) => !started.has(String(i.tgUserId)))
+    .map((i) => ({ id: String(i.tgUserId), name: i.name, note: i.source === 'registered' ? REGISTERED_NOTE : INVITED_NOTE, source: i.source }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+}
+
+/** Шапка таблицы домашки: «Домашка · с 12.12 15:00 до 12.12 18:00 · 30 мин · начали 5 · сдали 3 · не начинали 2» */
+export function homeworkSummary(
+  l: { opens_at?: string | null; starts_until?: string | null; duration_min: number },
+  c: { started: number; finished: number; notStarted: number },
+): string {
+  return `Домашка · с ${shortWhen(l.opens_at)} до ${shortWhen(l.starts_until)} · ${l.duration_min} мин · начали ${c.started} · сдали ${c.finished} · не начинали ${c.notStarted}`;
+}
+
+/** Подтверждение «Закрыть досрочно»: сколько ещё решают и что будет с их билетами */
+export function homeworkCloseText(running: number): string {
+  const first = running > 0
+    ? `Ещё решают: ${running}. Их билеты закроются сейчас с сохранёнными ответами.`
+    : 'Сейчас никто не решает.';
+  return `${first} Начать билет больше никто не сможет, а баллы и разбор сразу придут ученикам в бот.`;
+}
+
+/** Ученик из списка «Пригласить учеников» (все, кто раньше был в запусках преподавателя) */
+export interface PastStudentLike { tgUserId: string; name: string }
+
+/** Поиск по имени без учёта регистра */
+export function filterStudents<T extends PastStudentLike>(list: T[], query: string): T[] {
+  const q = query.trim().toLocaleLowerCase('ru');
+  return q ? list.filter((s) => s.name.toLocaleLowerCase('ru').includes(q)) : list;
+}
+
+/** «Отметить всех»: к уже отмеченным добавляются видимые по порядку, пока не набралось max */
+export function pickAllCapped(picked: ReadonlySet<string>, list: PastStudentLike[], max: number): Set<string> {
+  const out = new Set(picked);
+  for (const s of list) {
+    if (out.size >= max) break;
+    out.add(s.tgUserId);
+  }
+  return out;
 }

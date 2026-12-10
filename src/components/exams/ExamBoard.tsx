@@ -1,15 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, ChevronDown, DoorClosed, DoorOpen, Loader2, Lock, Maximize2, Presentation, Send, Smartphone, Undo2 } from 'lucide-react';
+import { BarChart3, CalendarClock, ChevronDown, DoorClosed, DoorOpen, Loader2, Lock, Maximize2, Presentation, Send, Smartphone, Undo2 } from 'lucide-react';
 import { examScreenPath } from '../../lib/examScreen';
 import { ExamExcelButton } from './ExamExcelButton';
 import { SessionLobby } from './SessionLobby';
 import { QuestionStats } from './QuestionStats';
-import { callExamTeacher, NotLinkedError, sendReview, closeExamLink, reopenAttempt, resetAttemptDevice, resetAttemptWindow, setLinkLate, EXAM_LINKS_KEY, examAttemptsKey, examAttemptsFullKey, fetchAttempts, type ExamLinkRow } from '../../lib/examLinks';
-import { awayToastText, copyToastText, deviceToastText, FAST_HINT, fastFinishIds, lateToggleLabel, linkState, mapAttemptRow, newAwayNames, newCopyNames, newDeviceNames, reviewConfirmText, reviewResultText, reviewSendState, rowAlerts, rowTone, splitAttention, WIN_RESET_HINT, type AttemptRowView } from '../../lib/examView';
+import { callExamTeacher, NotLinkedError, sendReview, closeExamLink, extendHomework, fetchInvites, examInvitesKey, releaseHomework, reopenAttempt, resetAttemptDevice, resetAttemptWindow, setLinkLate, EXAM_LINKS_KEY, examAttemptsKey, examAttemptsFullKey, fetchAttempts, type ExamLinkRow } from '../../lib/examLinks';
+import { awayToastText, copyToastText, deviceToastText, FAST_HINT, fastFinishIds, fromLocalInput, homeworkCloseText, homeworkExtendError, homeworkStage, homeworkSummary, isHomework, lateToggleLabel, linkState, mapAttemptRow, newAwayNames, newCopyNames, newDeviceNames, pendingInvites, reviewConfirmText, reviewResultText, reviewSendState, rowAlerts, rowTone, sessionStartFor, splitAttention, toLocalInput, WIN_RESET_HINT, type AttemptRowView, type InviteRowView } from '../../lib/examView';
 import { confirmAction } from '../../lib/confirm';
 import { notifyError, notifyInfo, notifySuccess } from '../../lib/errors';
-import { Button } from '../ui';
+import { Button, inputClass } from '../ui';
 
 const fmtTime = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -26,6 +26,9 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   const state = linkState(link, now);
   const waiting = state === 'waiting';
   const open = state === 'open' || waiting;
+  // Домашка: без зала ожидания и «На экран»; срок, приглашённые без попытки, «Продлить срок» и «Закрыть досрочно»
+  const hw = isHomework(link);
+  const stage = hw ? homeworkStage(link, now) : null;
   const { data, isLoading } = useQuery({
     queryKey: examAttemptsKey(link.code),
     queryFn: () => fetchAttempts(link.code),
@@ -36,9 +39,20 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   });
   useEffect(() => { setNow(Date.now()); }, [data]);
 
+  // Приглашённые и записавшиеся на домашку: те, кто ещё не начал, — отдельными строками
+  const invites = useQuery({
+    queryKey: examInvitesKey(link.code),
+    queryFn: () => fetchInvites(link.code),
+    enabled: hw,
+    refetchInterval: hw && open ? 10_000 : false,
+    meta: { action: 'Не удалось загрузить приглашённых' },
+  });
+
   // Кто сдал подозрительно быстро — считается по всем попыткам запуска сразу
-  const fast = useMemo(() => fastFinishIds(data ?? [], link.session_start_at), [data, link.session_start_at]);
+  const fromAt = sessionStartFor(link);
+  const fast = useMemo(() => fastFinishIds(data ?? [], fromAt), [data, fromAt]);
   const rows = (data ?? []).map((a) => mapAttemptRow(a, now, link, fast));
+  const pending: InviteRowView[] = hw ? pendingInvites(invites.data ?? [], data ?? []) : [];
 
   // Остаток времени у идущих пересчитывается без запроса к базе; пока кто-то не на странице — каждую секунду (идёт счёт «0:14»)
   const someoneAway = rows.some((r) => r.awayNow || r.offlineNow);
@@ -109,6 +123,15 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   const close = useMutation({
     mutationFn: async () => {
       await closeExamLink(link.code);
+      // Домашка: итоги (баллы и разбор ученикам, итог преподавателю) выдаёт сервер сразу после закрытия
+      if (hw) {
+        try {
+          await releaseHomework(link.code);
+        } catch (e) {
+          notifyInfo(`Домашка закрыта, но итоги пока не отправлены: ${(e as Error).message}. Бот отправит их сам в течение минуты.`);
+        }
+        return;
+      }
       // Итог в Telegram — приятное дополнение: если не вышло, запуск всё равно закрыт
       try {
         await callExamTeacher('notify_closed', link.code);
@@ -119,7 +142,7 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
       }
     },
     onSuccess: () => {
-      notifySuccess('Запуск закрыт');
+      notifySuccess(hw ? 'Домашка закрыта' : 'Запуск закрыт');
       queryClient.invalidateQueries({ queryKey: EXAM_LINKS_KEY });
       queryClient.invalidateQueries({ queryKey: examAttemptsKey(link.code) });
       queryClient.invalidateQueries({ queryKey: examAttemptsFullKey(link.code) });
@@ -127,7 +150,28 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
     onError: (e) => notifyError(e, 'Не удалось закрыть запуск'),
   });
 
+  // «Продлить срок»: новый конец позже нынешнего, не дальше 24 часов от начала
+  const [extendOpen, setExtendOpen] = useState(false);
+  const [extendTo, setExtendTo] = useState('');
+  const extendDate = fromLocalInput(extendTo);
+  const extendError = extendOpen ? homeworkExtendError(link, extendDate ?? new Date(NaN), now) : null;
+  const extend = useMutation({
+    mutationFn: () => extendHomework(link.code, extendDate!),
+    onSuccess: (l) => {
+      notifySuccess(`Срок продлён до ${new Date(l.starts_until ?? extendDate!).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`);
+      setExtendOpen(false);
+      queryClient.invalidateQueries({ queryKey: EXAM_LINKS_KEY });
+    },
+    onError: (e) => notifyError(e, 'Не удалось продлить срок'),
+  });
+  const openExtend = () => {
+    const base = Math.max(link.starts_until ? Date.parse(link.starts_until) : now, now);
+    setExtendTo(toLocalInput(base + 3_600_000));
+    setExtendOpen(true);
+  };
+
   const finishedCount = rows.filter((r) => r.status === 'finished').length;
+  const runningCount = rows.filter((r) => r.status === 'running').length;
   const review = reviewSendState(link, finishedCount, now);
 
   const send = useMutation({
@@ -158,6 +202,17 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   });
 
   const onClose = guarded(async () => {
+    if (hw) {
+      if (!(await confirmAction({
+        title: 'Закрыть домашку досрочно?',
+        message: homeworkCloseText(runningCount),
+        confirmLabel: 'Закрыть досрочно',
+        cancelLabel: 'Оставить открытой',
+        tone: 'danger',
+      }))) return;
+      close.mutate();
+      return;
+    }
     if (!(await confirmAction({
       title: 'Закрыть запуск?',
       message: 'Новые ученики больше не смогут начать билет, а работы тех, кто не успел сдать, будут засчитаны по сохранённым ответам. Если Telegram привязан, итог придёт вам туда.',
@@ -227,21 +282,43 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
   // На телефоне те, кто прямо сейчас не в билете, идут первыми: не нужно листать весь класс
   const attention = splitAttention(rows);
 
+  // Приглашённый или записавшийся без попытки: только имя и состояние, без баллов
+  const inviteCard = (r: InviteRowView) => (
+    <li key={`inv-${r.id}`} className="px-3 py-3">
+      <div className="font-semibold text-slate-900 break-words">{r.name}</div>
+      <div className="mt-1 text-sm text-slate-500">{r.note}</div>
+    </li>
+  );
+
+  const boardNote = !hw
+    ? (waiting ? 'Ждём учеников: начните, когда все придут.' : open ? 'Список обновляется сам.' : 'Запуск закрыт.')
+    : stage === 'scheduled' ? 'Срок ещё не начался: ученики могут открыть ссылку и записаться заранее.'
+    : stage === 'open' ? 'Ученики начинают билет сами. Список обновляется сам.'
+    : stage === 'finishing' ? 'Начать уже нельзя: ждём, пока допишут начавшие. Баллы и разбор уйдут ученикам сами.'
+    : link.results_sent_at ? 'Домашка закончена: баллы и разбор отправлены ученикам.' : 'Домашка закрыта.';
+
   return (
     <div className="space-y-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-        <p className="text-sm text-slate-600">{waiting ? 'Ждём учеников: начните, когда все придут.' : open ? 'Список обновляется сам.' : 'Запуск закрыт.'}</p>
+        <div className="min-w-0 space-y-0.5">
+          {hw && (
+            <p className="text-sm font-semibold text-slate-900">
+              {homeworkSummary(link, { started: rows.length, finished: finishedCount, notStarted: pending.length })}
+            </p>
+          )}
+          <p className="text-sm text-slate-600">{boardNote}</p>
+        </div>
         <Button variant="secondary" size="sm" className="w-full sm:hidden" aria-expanded={showActions} onClick={() => setShowActions((v) => !v)}>
           Действия с запуском<ChevronDown className={`w-4 h-4 transition-transform ${showActions ? 'rotate-180' : ''}`} />
         </Button>
         <div className={`${showActions ? 'flex' : 'hidden'} flex-col gap-2 sm:flex sm:flex-row sm:flex-wrap sm:items-center`}>
-          {open && (
+          {open && !hw && (
             <Button
               variant="secondary" size="sm" icon={Presentation} title="Откроется в новой вкладке: QR-код, список вошедших, таймер и кто ушёл со страницы"
               onClick={() => window.open(examScreenPath(link.code), '_blank', 'noopener')}
             >На экран</Button>
           )}
-          {state === 'open' && (
+          {state === 'open' && !hw && (
             <Button
               variant="secondary" size="sm" icon={noLate ? DoorOpen : DoorClosed} loading={late.isPending}
               title={noLate ? 'Сейчас новые ученики войти не могут' : 'Сейчас опоздавшие могут войти и получить остаток времени'}
@@ -250,19 +327,36 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
           )}
           <Button variant="secondary" size="sm" icon={BarChart3} onClick={() => setShowStats((v) => !v)}>{showStats ? 'Скрыть разбор' : 'Разбор по вопросам'}</Button>
           <ExamExcelButton link={link} />
-          <Button variant="secondary" size="sm" icon={Send} loading={send.isPending} disabled={!review.enabled} title={review.hint || undefined} onClick={onSendReview}>Отправить разбор ученикам</Button>
-          {open && <Button variant="danger-soft" size="sm" icon={Lock} loading={close.isPending} onClick={onClose}>Закрыть</Button>}
+          {/* Домашке разбор не нужен: баллы и разбор уходят ученикам сами, когда закончат все */}
+          {!hw && <Button variant="secondary" size="sm" icon={Send} loading={send.isPending} disabled={!review.enabled} title={review.hint || undefined} onClick={onSendReview}>Отправить разбор ученикам</Button>}
+          {hw && state === 'open' && <Button variant="secondary" size="sm" icon={CalendarClock} onClick={() => (extendOpen ? setExtendOpen(false) : openExtend())}>Продлить срок</Button>}
+          {open && <Button variant="danger-soft" size="sm" icon={Lock} loading={close.isPending} onClick={onClose}>{hw ? 'Закрыть досрочно' : 'Закрыть'}</Button>}
         </div>
       </div>
-      {!review.enabled && review.hint && !isLoading && <p className={`text-xs text-slate-500 ${showActions ? '' : 'hidden sm:block'}`}>{review.hint}</p>}
-      {showStats && <QuestionStats code={link.code} batchId={link.batch_id} sessionStartAt={link.session_start_at} />}
+      {!hw && !review.enabled && review.hint && !isLoading && <p className={`text-xs text-slate-500 ${showActions ? '' : 'hidden sm:block'}`}>{review.hint}</p>}
+      {hw && extendOpen && state === 'open' && (
+        <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+          <label className="block text-sm text-slate-700">
+            <span className="block mb-1 font-medium">Новый конец срока</span>
+            <input type="datetime-local" className={`${inputClass} min-h-[44px] sm:max-w-xs`} value={extendTo} onChange={(e) => setExtendTo(e.target.value)} />
+          </label>
+          {extendError && <p role="alert" className="text-sm font-medium text-rose-700">{extendError}</p>}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button variant="primary" size="sm" className="w-full sm:w-auto" loading={extend.isPending} disabled={!!extendError} onClick={() => extend.mutate()}>Сохранить</Button>
+            <Button variant="ghost" size="sm" className="w-full sm:w-auto" onClick={() => setExtendOpen(false)}>Отмена</Button>
+          </div>
+        </div>
+      )}
+      {showStats && <QuestionStats code={link.code} batchId={link.batch_id} sessionStartAt={fromAt} />}
 
       {waiting ? (
         <SessionLobby link={link} />
       ) : isLoading ? (
         <div className="flex items-center text-sm text-slate-500 py-4"><Loader2 className="w-4 h-4 mr-2 animate-spin" />Загружаю…</div>
-      ) : rows.length === 0 ? (
-        <p className="text-sm text-slate-500 py-4">Пока никто не начал. Ученики появятся здесь, как только откроют ссылку и нажмут «Войти в билет».</p>
+      ) : rows.length === 0 && pending.length === 0 ? (
+        <p className="text-sm text-slate-500 py-4">
+          {hw ? 'Пока никто не начал. Ученики появятся здесь, как только запишутся или начнут билет.' : 'Пока никто не начал. Ученики появятся здесь, как только откроют ссылку и нажмут «Войти в билет».'}
+        </p>
       ) : (
         <>
         {/* Телефон и планшет: карточки (таблице из девяти столбцов нужна ширина от 900 px). Сначала те, кто сейчас не в билете */}
@@ -275,6 +369,12 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
             </>
           )}
           {attention.rest.length > 0 && <ul className="rounded-lg border border-slate-200 divide-y divide-slate-100 overflow-hidden">{attention.rest.map(card)}</ul>}
+          {pending.length > 0 && (
+            <>
+              <div className="pt-1 text-sm font-semibold text-slate-600">Не начинали: {pending.length}</div>
+              <ul className="rounded-lg border border-slate-200 divide-y divide-slate-100 overflow-hidden">{pending.map(inviteCard)}</ul>
+            </>
+          )}
         </div>
         <div className="hidden lg:block overflow-x-auto -mx-1.5">
           <table className="w-full text-sm">
@@ -319,6 +419,12 @@ export const ExamBoard: React.FC<{ link: ExamLinkRow }> = ({ link }) => {
                   ) : (
                     <td colSpan={2} className={r.status === 'running' ? 'px-1.5 py-2.5 text-indigo-700 whitespace-nowrap' : r.status === 'not_started' ? 'px-1.5 py-2.5 text-slate-500' : 'px-1.5 py-2.5 text-amber-700'}>{r.note}</td>
                   )}
+                </tr>
+              ))}
+              {pending.map((r) => (
+                <tr key={`inv-${r.id}`} className="border-b border-slate-100 last:border-0">
+                  <td className="px-1.5 py-2.5 font-semibold text-slate-900">{r.name}</td>
+                  <td colSpan={8} className="px-1.5 py-2.5 text-slate-500">{r.note}</td>
                 </tr>
               ))}
             </tbody>

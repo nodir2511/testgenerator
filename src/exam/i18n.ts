@@ -97,9 +97,33 @@ export interface ExamTexts {
   rightAnswer: string;
   closedTitle: string;
   closedText: string;
+  // Домашка: запись до начала срока, «Начать билет», «Работа принята», «Срок закончился»
+  /** Дата и время: «12 декабря в 15:00» (date — «12 декабря», time — «15:00») */
+  at: (date: string, time: string) => string;
+  hwTitle: string;
+  hwOpens: (when: string, until: string, minutes: number) => string;
+  hwRegisterHint: string;
+  hwRegister: string;
+  hwRegistering: string;
+  hwRegisteredTitle: string;
+  hwRegisteredText: string;
+  hwStartHint: (minutes: number, until: string) => string;
+  hwStartNote: string;
+  hwStart: string;
+  hwStarting: string;
+  hwAcceptedTitle: string;
+  hwAcceptedText: string;
+  hwOverTitle: string;
+  hwOverText: string;
   /** Ошибки сервера и связи по коду (ExamApiError.code); кода нет в списке — errorFallback */
   errors: Record<string, string>;
   errorFallback: string;
+}
+
+/** «1 минута», «2 минуты», «5 минут», «21 минута» */
+export function minutesRu(n: number): string {
+  const d = n % 10, h = n % 100;
+  return `${n} ${d === 1 && h !== 11 ? 'минута' : d >= 2 && d <= 4 && !(h >= 12 && h <= 14) ? 'минуты' : 'минут'}`;
 }
 
 const ru: ExamTexts = {
@@ -187,6 +211,22 @@ const ru: ExamTexts = {
   rightAnswer: 'Верный ответ: ',
   closedTitle: 'Приём ответов закрыт',
   closedText: 'Билет по этой ссылке закрыт. Спросите новую ссылку у преподавателя.',
+  at: (date, time) => `${date} в ${time}`,
+  hwTitle: 'Домашка',
+  hwOpens: (when, until, m) => `Домашка откроется ${when}. Сдать можно до ${until}, на билет ${minutesRu(m)}.`,
+  hwRegisterHint: 'Запишитесь заранее: бот напомнит, когда домашка откроется.',
+  hwRegister: 'Записаться',
+  hwRegistering: 'Записываем…',
+  hwRegisteredTitle: 'Вы записаны',
+  hwRegisteredText: 'Бот напомнит, когда домашка откроется.',
+  hwStartHint: (m, until) => `На билет ${minutesRu(m)}. Начать можно до ${until}.`,
+  hwStartNote: 'Время пойдёт сразу после нажатия «Начать билет». Попытка одна.',
+  hwStart: 'Начать билет',
+  hwStarting: 'Начинаем…',
+  hwAcceptedTitle: 'Работа принята',
+  hwAcceptedText: 'Ваш балл и разбор придут в бот, когда закончится срок и последний ученик сдаст билет.',
+  hwOverTitle: 'Срок домашки закончился',
+  hwOverText: 'Начать билет уже нельзя. Если нужно, обратитесь к преподавателю.',
   // По-русски сервер уже прислал понятный текст: показываем его (см. examErrorText)
   errors: {},
   errorFallback: 'Что-то пошло не так. Повторите.',
@@ -277,6 +317,22 @@ const tg: ExamTexts = {
   rightAnswer: 'Ҷавоби дуруст: ',
   closedTitle: 'Қабули ҷавобҳо пӯшида шуд',
   closedText: 'Билет бо ин истинод пӯшида аст. Аз омӯзгор истиноди нав пурсед.',
+  at: (date, time) => `${date}, соати ${time}`,
+  hwTitle: 'Вазифаи хонагӣ',
+  hwOpens: (when, until, m) => `Вазифаи хонагӣ ${when} кушода мешавад. То ${until} супоридан мумкин аст, барои билет ${m} дақиқа.`,
+  hwRegisterHint: 'Пешакӣ сабти ном шавед: вақте ки вазифаи хонагӣ кушода мешавад, бот хотиррасон мекунад.',
+  hwRegister: 'Сабти ном шудан',
+  hwRegistering: 'Сабт мекунем…',
+  hwRegisteredTitle: 'Шумо сабти ном шудед',
+  hwRegisteredText: 'Вақте ки вазифаи хонагӣ кушода мешавад, бот хотиррасон мекунад.',
+  hwStartHint: (m, until) => `Барои билет ${m} дақиқа. То ${until} оғоз кардан мумкин аст.`,
+  hwStartNote: 'Вақт баъди пахши «Оғози билет» фавран оғоз мешавад. Кӯшиш якто аст.',
+  hwStart: 'Оғози билет',
+  hwStarting: 'Оғоз мекунем…',
+  hwAcceptedTitle: 'Кор қабул шуд',
+  hwAcceptedText: 'Хол ва шарҳи шумо ба бот вақте меоянд, ки мӯҳлат тамом шавад ва хонандаи охирин билетро супорад.',
+  hwOverTitle: 'Мӯҳлати вазифаи хонагӣ гузашт',
+  hwOverText: 'Билетро дигар оғоз кардан мумкин нест. Агар лозим бошад, ба омӯзгор муроҷиат кунед.',
   errors: {
     network: 'Бо сервер пайваст нест. Интернетро санҷед.',
     bad_init_data: 'Билетро аз Telegram кушоед.',
@@ -298,6 +354,10 @@ const tg: ExamTexts = {
     bad_report: 'Хаторо нависед (аз 3 то 1000 аломат).',
     report_no_question: 'Ин саволро қайд кардан мумкин нест.',
     report_limit: 'Дар бораи ин билет паёмҳо хеле зиёд фиристода шуданд.',
+    not_scheduled: 'Сабти ном дигар лозим нест: мӯҳлати вазифаи хонагӣ аллакай оғоз шудааст.',
+    not_open_yet: 'Вазифаи хонагӣ ҳанӯз кушода нашудааст.',
+    homework_over: 'Мӯҳлати вазифаи хонагӣ гузашт: билетро дигар оғоз кардан мумкин нест.',
+    results_pending: 'Хол ва шарҳ вақте меоянд, ки мӯҳлат тамом шавад ва хонандаи охирин билетро супорад.',
   },
   errorFallback: 'Хато рух дод. Боз кӯшиш кунед.',
 };
@@ -315,4 +375,22 @@ export function examErrorText(e: unknown, lang: Lang | null | undefined): string
   if (code && t.errors[code]) return t.errors[code];
   if (lang !== 'tg' && code && typeof x?.message === 'string' && x.message) return x.message;
   return t.errorFallback;
+}
+
+const MONTHS_TG = ['январ', 'феврал', 'март', 'апрел', 'май', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
+
+/**
+ * Время домашки по часам телефона: «12 декабря в 15:00» («12 декабр, соати 15:00»). sameDayAs — момент того же дня:
+ * тогда только «15:00» (срок в один день: «откроется 12 декабря в 15:00, сдать до 18:00»). Плохая дата — пустая строка.
+ */
+export function examWhen(iso: string, lang: Lang | null | undefined, sameDayAs?: string | number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (sameDayAs != null && new Date(sameDayAs).toDateString() === d.toDateString()) return time;
+  // Таджикские названия месяцев есть не в каждом телефоне (Intl без локали tg): берём свои
+  const date = lang === 'tg'
+    ? `${d.getDate()} ${MONTHS_TG[d.getMonth()]}`
+    : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  return examTexts(lang).at(date, time);
 }

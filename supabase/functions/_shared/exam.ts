@@ -568,3 +568,139 @@ export function splitCtx(row: any): { link: any; attempt: any | null; questions:
   const attempt = { ...raw, ticket: t ? { ticket_number: t.ticket_number ?? null } : null };
   return { link, attempt, questions };
 }
+
+// ---------- «Домашка»: срок начала, свой таймер у каждого ученика, итоги всем сразу ----------
+// Запуск с exam_links.mode = 'homework': начать билет можно в [opens_at, starts_until); у попытки свой конец
+// deadline_at = started_at + duration_min (полная длительность, даже если выходит за starts_until);
+// closes_at = starts_until + duration_min. Итоги (балл и разбор) уходят один раз — results_sent_at.
+
+/** Время в сообщениях бота — по Душанбе */
+export const HOMEWORK_TZ_OFFSET_MIN = 5 * 60;
+/** «Скоро конец» — за столько до starts_until и только при сроке не короче HOMEWORK_REMIND_CLOSE_MIN_SPAN_MS */
+export const HOMEWORK_REMIND_CLOSE_BEFORE_MS = 3600_000;
+export const HOMEWORK_REMIND_CLOSE_MIN_SPAN_MS = 2 * 3600_000;
+/** «Открылась» — только если начало позже запуска больше чем на столько (иначе приглашение пришло в момент начала) */
+export const HOMEWORK_REMIND_OPEN_MIN_LEAD_MS = 60_000;
+
+export type HomeworkPhase = 'scheduled' | 'open' | 'over';
+/** Запуск в любом режиме: mode пустой или 'class' — «В классе» */
+export interface HomeworkLinkLike {
+  mode?: string | null;
+  session_start_at: string | null;
+  duration_min: number;
+  closed_at: string | null;
+  closes_at: string | null;
+}
+
+const msOr = (iso: string | null | undefined, fallback: number) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(t) ? fallback : t;
+};
+
+/** Состояние срока домашки: до начала — scheduled; начать можно — open; срок кончился или закрыта — over */
+export function homeworkPhase(l: { opens_at: string; starts_until: string; closed_at: string | null }, now: Date): HomeworkPhase {
+  if (l.closed_at) return 'over';
+  const t = now.getTime();
+  if (t < msOr(l.opens_at, Infinity)) return 'scheduled';
+  return t < msOr(l.starts_until, -Infinity) ? 'open' : 'over';
+}
+
+/**
+ * Окно, в котором попытка идёт (мс). «В классе» — как прежде: общий старт session_start_at (не начат — Infinity)
+ * и конец sessionEnd, раньше — если запуск закрыт или ссылка истекла. Домашка — от своего started_at до своего
+ * deadline_at (нет — started_at + duration_min), раньше — если запуск закрыт досрочно или истёк closes_at.
+ */
+export function attemptWindow(l: HomeworkLinkLike, a: { started_at: string; deadline_at: string | null }): { start: number; end: number } {
+  const cut = Math.min(msOr(l.closed_at, Infinity), msOr(l.closes_at, Infinity));
+  if (l.mode !== 'homework') {
+    return { start: msOr(l.session_start_at, Infinity), end: Math.min(sessionEnd(l)?.getTime() ?? Infinity, cut) };
+  }
+  const start = msOr(a.started_at, Infinity);
+  const own = msOr(a.deadline_at, start + l.duration_min * 60_000);
+  return { start, end: Math.min(own, cut) };
+}
+
+/**
+ * Пора выдать итоги домашки: ещё не выданы и либо закрыта досрочно, либо срок кончился и никто не решает
+ * (каждая попытка сдана или её deadline_at прошёл). Попытка без deadline_at (такой у домашки не бывает) не держит.
+ */
+export function releaseDue(
+  l: { starts_until: string; closed_at: string | null; results_sent_at: string | null },
+  attempts: Array<{ finished_at: string | null; deadline_at: string | null }>,
+  now: Date,
+): boolean {
+  if (l.results_sent_at) return false;
+  if (l.closed_at) return true;
+  const t = now.getTime();
+  if (t < msOr(l.starts_until, Infinity)) return false;
+  return attempts.every((a) => !!a.finished_at || msOr(a.deadline_at, -Infinity) <= t);
+}
+
+/**
+ * Какое напоминание пора разослать (одно за раз; отметку remind_*_at ставит вызывающий атомарно).
+ * close — за час до конца срока, если срок не короче 2 часов. open — с начала срока, если начало позже запуска
+ * больше чем на минуту; пропущенное (расписание стояло) не шлётся, когда уже пора «скоро конец» или оно отправлено.
+ */
+export function reminderDue(
+  l: { created_at: string; opens_at: string; starts_until: string; remind_open_at: string | null; remind_close_at: string | null },
+  now: Date,
+): 'open' | 'close' | null {
+  const t = now.getTime();
+  const opens = msOr(l.opens_at, NaN), until = msOr(l.starts_until, NaN), created = msOr(l.created_at, NaN);
+  if (Number.isNaN(opens) || Number.isNaN(until) || t < opens || t >= until) return null;
+  const closeWanted = until - opens >= HOMEWORK_REMIND_CLOSE_MIN_SPAN_MS;
+  const closeTime = closeWanted && t >= until - HOMEWORK_REMIND_CLOSE_BEFORE_MS;
+  if (closeTime) return l.remind_close_at ? null : 'close';
+  if (!l.remind_open_at && !l.remind_close_at && !Number.isNaN(created) && opens - created > HOMEWORK_REMIND_OPEN_MIN_LEAD_MS) return 'open';
+  return null;
+}
+
+/** Кому напоминать: приглашённые и записавшиеся (exam_invites), у кого нет попытки; по одному разу на аккаунт */
+export function reminderTargets(invites: Array<{ tg_user_id: string | number }>, attempts: Array<{ tg_user_id: string | number }>): string[] {
+  const started = new Set(attempts.map((a) => String(a.tg_user_id)));
+  const out: string[] = [];
+  for (const i of invites) {
+    const id = String(i.tg_user_id);
+    if (started.has(id) || out.includes(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+/** '2026-12-12T10:00:00Z' → '12.12 15:00' (Душанбе, UTC+5) */
+export function homeworkWhen(iso: string): string {
+  const d = new Date(Date.parse(iso) + HOMEWORK_TZ_OFFSET_MIN * 60_000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+/** subject — уже очищен tgPlain (parse_mode HTML) */
+export interface HomeworkTextParams { subject: string; opensAt: string; startsUntil: string; minutes: number }
+
+/** Приглашение на домашку (кнопка — LINK_SEND_BUTTON со ссылкой на бота), на языке прошлой попытки ученика */
+export function homeworkInviteText(lang: 'ru' | 'tg', p: HomeworkTextParams): string {
+  const from = homeworkWhen(p.opensAt), to = homeworkWhen(p.startsUntil);
+  return examLang(lang) === 'tg'
+    ? `📝 <b>Вазифаи хонагӣ: ${p.subject}</b>\nАз ${from} то ${to} (вақти Душанбе), барои билет ${p.minutes} дақиқа.\nДар ин мӯҳлат ҳар вақте ки хоҳед, «Войти в билет»-ро пахш кунед ва билетро оғоз кунед.`
+    : `📝 <b>Домашка: ${p.subject}</b>\nС ${from} до ${to} (время Душанбе), на билет ${p.minutes} минут.\nВ любое время в этот срок нажмите «Войти в билет» и начните билет.`;
+}
+
+/** Напоминание тем, кто ещё не начал: open — срок начался, close — до конца срока час */
+export function homeworkReminderText(lang: 'ru' | 'tg', kind: 'open' | 'close', p: HomeworkTextParams): string {
+  const to = homeworkWhen(p.startsUntil);
+  if (examLang(lang) === 'tg') {
+    return kind === 'open'
+      ? `🔔 <b>Вазифаи хонагӣ кушода шуд: ${p.subject}</b>\nБилетро то ${to} оғоз кардан мумкин аст, барои билет ${p.minutes} дақиқа.`
+      : `⏰ <b>Вазифаи хонагӣ: ${p.subject}</b>\nШумо ҳанӯз билетро оғоз накардаед. То анҷоми мӯҳлат 1 соат монд: билетро то ${to} оғоз кунед, барои билет ${p.minutes} дақиқа.`;
+  }
+  return kind === 'open'
+    ? `🔔 <b>Домашка открылась: ${p.subject}</b>\nНачать билет можно до ${to}, на билет ${p.minutes} минут.`
+    : `⏰ <b>Домашка: ${p.subject}</b>\nВы ещё не начали билет. До конца срока остался час: начните до ${to}, на билет ${p.minutes} минут.`;
+}
+
+/** Первая строка итогов домашки (дальше — reviewLines и кнопка разбора) */
+export function homeworkResultText(lang: 'ru' | 'tg', p: { subject: string; score: number; max: number }): string {
+  return examLang(lang) === 'tg'
+    ? `🏁 <b>Натиҷаҳои вазифаи хонагӣ: ${p.subject}</b>\nШумо ${p.score} аз ${p.max} гирифтед. Шарҳ:`
+    : `🏁 <b>Итоги домашки: ${p.subject}</b>\nВы набрали ${p.score} из ${p.max}. Разбор:`;
+}

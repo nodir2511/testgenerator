@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import QRCode from 'qrcode';
@@ -7,12 +7,17 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../hooks/useAuth';
 import { useDialog } from '../../hooks/useDialog';
 import { notifyError, notifySuccess } from '../../lib/errors';
-import { callExamTeacher, createExamLink, examUrl, EXAM_LINKS_KEY, type ExamLink } from '../../lib/examLinks';
-import { canLaunchBatch, canLaunchByUser, needsRelaunchConfirm, RELAUNCH_WARNING } from '../../lib/examView';
+import { callExamTeacher, createExamLink, createHomework, examUrl, EXAM_LINKS_KEY, sendInvites, type ExamLink } from '../../lib/examLinks';
+import { canLaunchBatch, canLaunchByUser, fromLocalInput, homeworkWindowCheck, isHomework, needsRelaunchConfirm, RELAUNCH_WARNING, shortWhen } from '../../lib/examView';
 import { confirmAction } from '../../lib/confirm';
 import { cn } from '../../lib/cn';
 import { Button } from '../ui';
-import { InviteStudents } from './InviteStudents';
+import { InviteStudents, StudentPicker } from './InviteStudents';
+import { defaultHomework, HomeworkFields, type HomeworkValues } from './HomeworkFields';
+
+type LaunchMode = 'class' | 'homework';
+/** Итог рассылки приглашений сразу после запуска домашки; error — рассылка не удалась целиком */
+type InviteOutcome = { sent: number; failed: number } | { error: string };
 
 interface BatchOption { id: string; created_by: string | null; title: string; created_at: string; generation_params: any; subject: { name: string } | null }
 
@@ -33,6 +38,17 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const launching = useRef(false);
+  // Режим запуска: по умолчанию «В классе», как раньше
+  const [mode, setMode] = useState<LaunchMode>('class');
+  const [hw, setHw] = useState<HomeworkValues>(() => defaultHomework(Date.now()));
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [invited, setInvited] = useState<InviteOutcome | null>(null);
+
+  // Проверка срока домашки (начало в прошлом — «сейчас»); пересчитывается при каждой правке полей
+  const hwCheck = useMemo(() => {
+    const o = fromLocalInput(hw.opensAt), u = fromLocalInput(hw.startsUntil);
+    return homeworkWindowCheck(o ?? new Date(NaN), u ?? new Date(NaN), Date.now());
+  }, [hw.opensAt, hw.startsUntil]);
 
   // Свои последние наборы, кроме кластерных; поиск по названию
   const options = useQuery({
@@ -74,8 +90,22 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
   });
 
   const create = useMutation({
-    mutationFn: () => createExamLink(selectedId!),
-    meta: { action: 'Не удалось запустить набор классу' },
+    mutationFn: async (): Promise<ExamLink> => {
+      if (mode === 'class') return createExamLink(selectedId!);
+      // Начало сверяем с часами в момент нажатия: прошедшее начало — «сейчас»
+      const check = homeworkWindowCheck(fromLocalInput(hw.opensAt) ?? new Date(NaN), fromLocalInput(hw.startsUntil) ?? new Date(NaN), Date.now());
+      if (check.error) throw new Error(check.error);
+      const l = await createHomework({
+        batchId: selectedId!, opensAt: check.opensAt, startsUntil: fromLocalInput(hw.startsUntil)!,
+        minutes: hw.minutes, awayStrict: hw.awayStrict, noBack: hw.noBack, phoneOnly: hw.phoneOnly,
+      });
+      // Приглашения — сразу после создания; сбой рассылки не отменяет запуск
+      if (picked.size > 0) {
+        try { setInvited(await sendInvites(l.code, [...picked])); } catch (e) { setInvited({ error: (e as Error).message }); }
+      }
+      return l;
+    },
+    meta: { action: mode === 'homework' ? 'Не удалось запустить домашку' : 'Не удалось запустить набор классу' },
     onSuccess: (l) => {
       setLink(l);
       queryClient.invalidateQueries({ queryKey: EXAM_LINKS_KEY });
@@ -86,6 +116,7 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
   // Ответы набора уже у другого класса (разбор разослан): без отдельного подтверждения новый запуск не создаём
   const onLaunch = async () => {
     if (!selectedId || launching.current || create.isPending) return;
+    if (mode === 'homework' && hwCheck.error) return;
     launching.current = true;
     try {
       let sent: Array<{ batch_id: string; review_sent_at: string | null }> = [];
@@ -139,13 +170,29 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
       >
         <div className="w-12 h-1 bg-slate-200 rounded-full mx-auto -mt-1 sm:hidden" />
         <div className="flex items-center justify-between">
-          <h3 className="font-bold text-lg text-slate-900">{link ? 'Билеты запущены' : 'Запустить классу'}</h3>
+          <h3 className="font-bold text-lg text-slate-900">{link ? (isHomework(link) ? 'Домашка запущена' : 'Билеты запущены') : 'Запустить классу'}</h3>
           <button onClick={onClose} className="w-10 h-10 -mr-2 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-700 hover:bg-slate-100" aria-label="Закрыть"><X className="w-5 h-5" /></button>
         </div>
 
         {!link ? (
           <>
-            <p className="text-sm text-slate-600">Выберите свой набор билетов. Каждый ученик получит свой билет из набора и пройдёт его в Telegram.</p>
+            <div role="radiogroup" aria-label="Как запустить" className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100">
+              {([['class', 'В классе'], ['homework', 'Домашка']] as const).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m}
+                  onClick={() => setMode(m)}
+                  className={cn('min-h-[40px] rounded-lg text-sm font-semibold transition', mode === m ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900')}
+                >{label}</button>
+              ))}
+            </div>
+            <p className="text-sm text-slate-600">
+              {mode === 'class'
+                ? 'Выберите свой набор билетов. Каждый ученик получит свой билет из набора и пройдёт его в Telegram.'
+                : 'Задайте срок: каждый ученик начнёт свой билет в Telegram сам, когда ему удобно. Баллы и разбор бот пришлёт всем сразу, когда закончат все.'}
+            </p>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -183,15 +230,36 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
             {initialBatchId && !preselected.isLoading && !pre && !selected && (
               <p className="text-xs text-amber-700">Этот набор нельзя запустить: он не найден, это экзамен-кластер или создан не вами. Выберите свой набор из списка.</p>
             )}
-            <Button variant="primary" size="lg" className="w-full" disabled={!selected} loading={create.isPending} onClick={() => void onLaunch()}>
-              Запустить{selected ? `: ${batchLabel(selected)}` : ''}
+            {mode === 'homework' && (
+              <>
+                <HomeworkFields value={hw} onChange={setHw} error={hwCheck.error} />
+                <div className="space-y-2">
+                  <div className="text-sm font-semibold text-slate-900">Пригласить учеников</div>
+                  <p className="text-xs text-slate-500">Бот пришлёт отмеченным приглашение со сроком сразу после запуска. Ссылкой могут войти и другие.</p>
+                  <StudentPicker picked={picked} onChange={setPicked} />
+                </div>
+              </>
+            )}
+            <Button variant="primary" size="lg" className="w-full" disabled={!selected || (mode === 'homework' && !!hwCheck.error)} loading={create.isPending} onClick={() => void onLaunch()}>
+              {mode === 'homework' ? 'Запустить домашку' : 'Запустить'}{selected ? `: ${batchLabel(selected)}` : ''}
             </Button>
           </>
         ) : (
           <>
-            <p className="text-sm text-slate-600">
-              Отправьте ученикам ссылку или покажите QR-код. Ссылка действует 24 часа, попытка одна. Время назначите вы при запуске сессии.
-            </p>
+            {isHomework(link) ? (
+              <p className="text-sm text-slate-600">
+                Срок: с {shortWhen(link.opens_at)} до {shortWhen(link.starts_until)}, на билет {link.duration_min} мин. Ученик начинает сам, попытка одна. Баллы и разбор придут всем, когда закончат все.
+              </p>
+            ) : (
+              <p className="text-sm text-slate-600">
+                Отправьте ученикам ссылку или покажите QR-код. Ссылка действует 24 часа, попытка одна. Время назначите вы при запуске сессии.
+              </p>
+            )}
+            {invited && (
+              'error' in invited
+                ? <p role="alert" className="text-sm text-rose-700">Приглашения не отправлены: {invited.error}</p>
+                : <p className="text-sm text-slate-700">Приглашения: отправлено {invited.sent}, не дошло {invited.failed}</p>
+            )}
             {url ? (
               <div className="flex flex-col items-center gap-3">
                 {qr && <img src={qr} alt="QR-код ссылки на билет" width={200} height={200} className="rounded-xl border border-slate-200" />}
@@ -214,7 +282,7 @@ export const LaunchDialog: React.FC<{ initialBatchId?: string | null; onClose: (
             {!tgLoading && !tgLinked && (
               <p className="text-xs text-slate-500">Telegram не привязан к вашему аккаунту. Привяжите его кнопкой с самолётиком в шапке сайта, и ссылку можно будет отправлять себе.</p>
             )}
-            <InviteStudents code={link.code} />
+            <InviteStudents code={link.code} label={isHomework(link) ? 'Пригласить ещё учеников' : 'Пригласить учеников'} />
             <Button variant="ghost" className="w-full" onClick={onClose}>Готово</Button>
           </>
         )}

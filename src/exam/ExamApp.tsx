@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { EXAM_POLL_MS } from '../../supabase/functions/_shared/exam';
-import { ExamApiError, apiOpen, apiReport, apiReview, apiStart, isBlockedError, waitTelegram, type OpenResponse } from './api';
+import { ExamApiError, apiOpen, apiRegister, apiReport, apiReview, apiStart, isBlockedError, waitTelegram, type OpenResponse, type SubmitResult } from './api';
 import { ExamTicket } from './ExamTicket';
 import { ExamLobby } from './ExamLobby';
+import { HomeworkAccepted, HomeworkOver, HomeworkScheduled, HomeworkStart } from './HomeworkScreens';
 import { langName } from '../lib/examView';
 import { ReviewQuestion } from './ExamQuestion';
 import { minutesLeft, nameOk, reviewFailureKind, reviewMistakes, type Lang, type ReviewItem } from './examLogic';
@@ -16,6 +17,8 @@ type Screen =
   | { kind: 'message'; title: string; text?: string; lang?: Lang; retry?: boolean; onRetry?: () => void; back?: Screen }
   | { kind: 'view'; view: OpenResponse }
   | { kind: 'result'; score: number; max: number; review: boolean; lang: Lang; title: string; note?: string; awayClosed?: boolean; canReturn?: boolean }
+  // Домашка сдана, итоги ещё не выданы: «Работа принята», без балла
+  | { kind: 'accepted'; lang: Lang; awayClosed?: boolean; canReturn?: boolean }
   | { kind: 'review'; lang: Lang; title: string; items: ReviewItem[]; back?: Screen };
 
 const params = new URLSearchParams(window.location.search);
@@ -166,10 +169,14 @@ function ReturnWatcher({ onView }: { onView: (v: OpenResponse) => void }) {
 }
 
 type ResultScreen = Extract<Screen, { kind: 'result' }>;
-const resultOf = (view: Extract<OpenResponse, { state: 'finished' }>): ResultScreen => ({
-  kind: 'result', score: view.attempt.score, max: view.attempt.max, review: view.attempt.review, lang: view.lang, title: view.title,
-  awayClosed: view.attempt.awayClosed === true, canReturn: view.attempt.canReturn === true,
-});
+type AcceptedScreen = Extract<Screen, { kind: 'accepted' }>;
+// Баллов нет (домашка, итоги не выданы) — «Работа принята»
+const resultOf = (view: Extract<OpenResponse, { state: 'finished' }>): ResultScreen | AcceptedScreen => {
+  const a = view.attempt;
+  const awayClosed = a.awayClosed === true, canReturn = a.canReturn === true;
+  if (a.pending || a.score == null || a.max == null) return { kind: 'accepted', lang: view.lang, awayClosed, canReturn };
+  return { kind: 'result', score: a.score, max: a.max, review: a.review, lang: view.lang, title: view.title, awayClosed, canReturn };
+};
 
 // lang не задан — язык ещё не выбран (страница только открывается): по-русски
 const errText = (e: unknown, lang?: Lang) => examErrorText(e, lang);
@@ -205,7 +212,7 @@ export default function ExamApp() {
     langRef.current = view.lang;
     if (view.state === 'finished') {
       const result = resultOf(view);
-      if (WANT_REVIEW) { void showReview(view.lang, view.title, result); return; }
+      if (WANT_REVIEW && result.kind === 'result') { void showReview(view.lang, view.title, result); return; }
       setScreen(result);
       return;
     }
@@ -236,9 +243,11 @@ export default function ExamApp() {
 
   useEffect(() => { void load(); }, [load]);
 
-  const onFinished = useCallback(async (r: { score: number; max: number }, lang: Lang, title: string) => {
+  const onFinished = useCallback(async (r: Pick<SubmitResult, 'score' | 'max' | 'pending'>, lang: Lang, title: string) => {
     // Перечитываем состояние: отправлен ли разбор и не закрыло ли билет правило о выходах
     try { const v = await apiOpen(CODE); if (v.state === 'finished') { setScreen(resultOf(v)); return; } } catch { /* не критично */ }
+    // Домашка: итоги ещё не выданы — без балла
+    if (r.pending || r.score == null || r.max == null) { setScreen({ kind: 'accepted', lang }); return; }
     setScreen({ kind: 'result', score: r.score, max: r.max, review: false, lang, title });
   }, []);
 
@@ -274,13 +283,47 @@ export default function ExamApp() {
         </div>
       );
     }
+    case 'accepted':
+      return (
+        <HomeworkAccepted lang={screen.lang} awayClosed={screen.awayClosed}>
+          {screen.awayClosed && screen.canReturn && (
+            <>
+              <div className="hint">{examTexts(screen.lang).awayClosedReturn}</div>
+              <ReturnWatcher onView={(v) => { if (v.state !== 'finished' || !v.attempt.canReturn) apply(v); }} />
+            </>
+          )}
+        </HomeworkAccepted>
+      );
     case 'review':
       return <ReviewScreen title={screen.title} lang={screen.lang} items={screen.items} onBack={screen.back ? () => setScreen(screen.back!) : undefined} />;
     case 'view': {
       const v = screen.view;
+      if (v.state === 'closed' && v.over) return <HomeworkOver lang={v.lang} />;
       if (v.state === 'closed') {
         const t = examTexts(v.lang);
         return <Message title={v.late ? t.lateTitle : t.closedTitle} text={v.late ? t.lateText : t.closedText} lang={v.lang} />;
+      }
+      if (v.state === 'scheduled') {
+        return <HomeworkScheduled view={v} onRegister={async (name, lang) => {
+          try {
+            apply(await apiRegister(CODE, name, lang));
+          } catch (e) {
+            // Срок уже начался: записываться не нужно — сервер покажет «Начать билет»
+            if (e instanceof ExamApiError && e.code === 'not_scheduled') { await reload(); return; }
+            throw e;
+          }
+        }} onReload={() => void reload()} />;
+      }
+      if (v.state === 'new' && v.session === 'homework') {
+        return <HomeworkStart view={v} onStart={async (name, lang) => {
+          try {
+            apply(await apiStart(CODE, name, lang));
+          } catch (e) {
+            // Срок кончился или ещё не начался (часы телефона спешат или отстают): показываем то, что говорит сервер
+            if (e instanceof ExamApiError && (e.code === 'homework_over' || e.code === 'not_open_yet')) { await reload(); return; }
+            throw e;
+          }
+        }} />;
       }
       if (v.state === 'new') {
         return <NameForm view={v} onStart={async (name, lang) => {

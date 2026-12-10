@@ -108,17 +108,29 @@ export async function examApi<T>(action: string, body: Record<string, unknown> =
   return data as T;
 }
 
-/** minutes — null, пока преподаватель не назначил время (зал ожидания) */
-export interface ViewBase { now?: number; title: string; subject: string; minutes: number | null; lang: Lang }
+/**
+ * minutes — null, пока преподаватель не назначил время (зал ожидания). mode — «В классе» или «Домашка»; у домашки
+ * homework — срок (ISO): с opensAt можно начать билет до startsUntil, на билет minutes минут
+ */
+export interface ViewBase {
+  now?: number; title: string; subject: string; minutes: number | null; lang: Lang;
+  mode: 'class' | 'homework';
+  homework?: { opensAt: string; startsUntil: string; minutes: number };
+}
 /** Правило о выходах: включено ли (галочка преподавателя), пороги и сколько уже израсходовано (выходов и мс вне страницы) */
 export interface AwayRules { strict: boolean; maxCount: number; maxMs: number; count: number; ms: number }
 export type OpenResponse =
   // new: попытки ещё нет; session — идёт ли уже сессия класса (тогда remainingMs — сколько осталось)
   | (ViewBase & { state: 'new'; session?: 'waiting' | 'running'; remainingMs?: number })
-  // late — запуск открыт, но преподаватель закрыл вход после начала
-  | (ViewBase & { state: 'closed'; late?: boolean })
-  // awayClosed — билет закрыло правило о выходах; canReturn — сессия ещё идёт, преподаватель может вернуть в билет
-  | (ViewBase & { state: 'finished'; attempt: { score: number; max: number; review: boolean; awayClosed?: boolean; canReturn?: boolean } })
+  // Домашка в сроке, попытки нет: имя и язык — из записи или приглашения, для подстановки в форму
+  | (ViewBase & { state: 'new'; session: 'homework'; studentName?: string; lang?: Lang })
+  // Домашка до начала срока: registered — ученик уже записался (или приглашён)
+  | (ViewBase & { state: 'scheduled'; registered: boolean; studentName?: string; lang?: Lang })
+  // late — запуск открыт, но преподаватель закрыл вход после начала; over — срок домашки кончился, попытки не было
+  | (ViewBase & { state: 'closed'; late?: boolean; over?: boolean })
+  // awayClosed — билет закрыло правило о выходах; canReturn — сессия ещё идёт, преподаватель может вернуть в билет.
+  // pending — домашка, итоги ещё не выданы: баллов нет (null), «Работа принята»
+  | (ViewBase & { state: 'finished'; attempt: { score: number | null; max: number | null; pending?: boolean; review: boolean; awayClosed?: boolean; canReturn?: boolean } })
   // зал ожидания и отсчёт: вопросов нет, только номер варианта (и время старта)
   | (ViewBase & { state: 'waiting'; attempt: { ticketNumber: number | null } })
   | (ViewBase & { state: 'countdown'; attempt: { ticketNumber: number | null; startsAt: string; awayStrict?: boolean } })
@@ -129,6 +141,8 @@ export type LobbyResponse = Extract<OpenResponse, { state: 'waiting' | 'countdow
 
 export const apiOpen =(code: string) => examApi<OpenResponse>('open', { code });
 export const apiStart = (code: string, name: string, lang: Lang = 'ru') => examApi<OpenResponse>('start', { code, name, lang });
+/** Запись на домашку до начала срока: ответ — scheduled с registered: true */
+export const apiRegister = (code: string, name: string, lang: Lang) => examApi<OpenResponse>('register', { code, name, lang });
 export const apiSave = (code: string, tqId: string, answer: Answer) =>
   // waiting — по часам сервера сессия ещё не началась (граница старта): ответ не записан, повторить
   examApi<{ ok: boolean; state?: 'new' | 'closed' | 'finished' | 'waiting'; now?: number }>('save', { code, tqId, answer });
@@ -147,7 +161,9 @@ export const apiAdvance = (code: string, pos: number) => examApi<{ ok: boolean; 
 export const apiPing = (code: string, events?: SignalEvent[]) => examApi<{ ok: boolean; winEpoch?: number }>('ping', { code, ...(events?.length ? { events } : {}) });
 /** Попытка скопировать текст билета: преподаватель видит счётчик */
 export const apiCopy = (code: string) => examApi<{ ok: boolean }>('copy', { code }, { keepalive: true });
-export const apiSubmit =(code: string) => examApi<{ score: number; max: number; now?: number }>('submit', { code });
+/** pending — домашка, итоги ещё не выданы: баллы null, придут в бот, когда закончат все */
+export type SubmitResult = { score: number | null; max: number | null; pending?: boolean; now?: number };
+export const apiSubmit =(code: string) => examApi<SubmitResult>('submit', { code });
 export const apiReview = (code: string) => examApi<{ questions: ReviewItem[] }>('review', { code });
 /** «Сообщить об ошибке» в вопросе из разбора */
 export const apiReport = (code: string, tqId: string, message: string) => examApi<{ ok: boolean }>('report', { code, tqId, message });

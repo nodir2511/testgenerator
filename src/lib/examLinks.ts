@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 import { inBaseRegion } from './fnRegion';
 import { fetchAllPages } from './fetchAllPages';
 import type { SheetAttempt, StatTicket } from './examStats';
-import { buildExamUrl, countAttempts, friendlyReviewError, sortLinks, type AttemptCounts, type AttemptInput } from './examView';
+import { buildExamUrl, countAttempts, friendlyReviewError, sortLinks, type AttemptCounts, type AttemptInput, type LinkMode } from './examView';
 
 // Билеты классу: запуск набора, список запусков и попытки учеников. Запись — только через RPC и функцию tg-exam.
 
@@ -28,6 +28,13 @@ export interface ExamLink {
   phone_only?: boolean | null;
   /** После начала сессии новые ученики не входят */
   no_late?: boolean | null;
+  /** Режим запуска: 'class' — «В классе» (зал ожидания и «Начать»), 'homework' — «Домашка» (срок, каждый начинает сам) */
+  mode?: LinkMode | null;
+  /** Домашка: с какого момента можно начать билет и до какого (конец срока); у «В классе» пусто */
+  opens_at?: string | null;
+  starts_until?: string | null;
+  /** Домашка: когда ученикам выданы баллы и разбор (после этого запуск закрыт) */
+  results_sent_at?: string | null;
 }
 
 export interface ExamLinkRow extends ExamLink {
@@ -37,7 +44,7 @@ export interface ExamLinkRow extends ExamLink {
   counts: AttemptCounts;
 }
 
-export type Attempt = AttemptInput & { code: string; started_at: string; ticket_id: string | null; lang: string };
+export type Attempt = AttemptInput & { code: string; started_at: string; ticket_id: string | null; lang: string; tg_user_id: number | string };
 
 // Тот же запасной бот, что в мини-приложении (src/tg/TgApp.tsx)
 const BOT = (import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined) || 'testgenerrepbot';
@@ -51,6 +58,63 @@ export async function createExamLink(batchId: string): Promise<ExamLink> {
   const { data, error } = await supabase.rpc('exam_link_create', { p_batch_id: batchId });
   if (error) throw error;
   return data as ExamLink;
+}
+
+/** Параметры «Домашки»: срок начала (opensAt в прошлом база считает «сейчас»), минуты на билет 5–45 и правила; ограничения проверяет база */
+export interface HomeworkParams { batchId: string; opensAt: Date; startsUntil: Date; minutes: number; awayStrict: boolean; noBack: boolean; phoneOnly: boolean }
+
+export async function createHomework(p: HomeworkParams): Promise<ExamLink> {
+  const { data, error } = await supabase.rpc('exam_homework_create', {
+    p_batch_id: p.batchId,
+    p_opens_at: p.opensAt.toISOString(),
+    p_starts_until: p.startsUntil.toISOString(),
+    p_minutes: p.minutes,
+    p_away_strict: p.awayStrict,
+    p_no_back: p.noBack,
+    p_phone_only: p.phoneOnly,
+  });
+  if (error) throw error;
+  return data as ExamLink;
+}
+
+/** «Продлить срок»: новый конец позже прежнего, не дальше 24 часов от начала (проверяет база) */
+export async function extendHomework(code: string, startsUntil: Date): Promise<ExamLink> {
+  const { data, error } = await supabase.rpc('exam_homework_extend', { p_code: code, p_starts_until: startsUntil.toISOString() });
+  if (error) throw error;
+  return data as ExamLink;
+}
+
+/** Ученик из списка «Пригласить учеников»: все, кто раньше был в запусках преподавателя (имя и язык — из последней попытки) */
+export interface PastStudent { tgUserId: string; name: string; lang: 'ru' | 'tg'; lastAt: string }
+export const PAST_STUDENTS_KEY = ['exam_past_students'] as const;
+
+export async function fetchPastStudents(): Promise<PastStudent[]> {
+  const { data, error } = await supabase.rpc('exam_past_students');
+  if (error) throw error;
+  return ((data ?? []) as Array<{ tg_user_id: number | string; student_name: string; lang: string; last_at: string }>).map((r) => ({
+    tgUserId: String(r.tg_user_id),
+    name: r.student_name,
+    lang: r.lang === 'tg' ? 'tg' : 'ru',
+    lastAt: r.last_at,
+  }));
+}
+
+/** Приглашённые и записавшиеся на домашку (exam_invites, читает автор запуска) */
+export interface ExamInvite { tgUserId: string; name: string; source: 'invited' | 'registered' }
+export const examInvitesKey = (code: string) => ['exam_invites', code] as const;
+
+export async function fetchInvites(code: string): Promise<ExamInvite[]> {
+  const { data, error } = await supabase
+    .from('exam_invites')
+    .select('tg_user_id, student_name, source')
+    .eq('code', code)
+    .limit(1000);
+  if (error) throw error;
+  return ((data ?? []) as Array<{ tg_user_id: number | string; student_name: string; source: string }>).map((r) => ({
+    tgUserId: String(r.tg_user_id),
+    name: r.student_name,
+    source: r.source === 'registered' ? 'registered' : 'invited',
+  }));
 }
 
 export async function closeExamLink(code: string): Promise<void> {
@@ -102,17 +166,17 @@ export async function resetAttemptWindow(attemptId: string): Promise<void> {
 export async function fetchExamLinks(withAuthors = false): Promise<ExamLinkRow[]> {
   const { data, error } = await supabase
     .from('exam_links')
-    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, generation_params, subject:subjects(name))')
+    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, mode, opens_at, starts_until, results_sent_at, batch:ticket_batches(title, generation_params, subject:subjects(name))')
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) throw error;
   const links = (data ?? []) as any[];
   const codes = links.map((l) => l.code);
-  const byCode = new Map<string, { finished_at: string | null }[]>();
+  const byCode = new Map<string, { finished_at: string | null; deadline_at: string | null }[]>();
   if (codes.length) {
-    // id для постраничного чтения — поле id попытки
-    const { data: att, error: e2 } = await fetchAllPages<{ id: string; code: string; finished_at: string | null }>(
-      () => supabase.from('exam_attempts').select('id, code, finished_at').in('code', codes),
+    // id для постраничного чтения — поле id попытки; deadline_at — свой конец попытки домашки
+    const { data: att, error: e2 } = await fetchAllPages<{ id: string; code: string; finished_at: string | null; deadline_at: string | null }>(
+      () => supabase.from('exam_attempts').select('id, code, finished_at, deadline_at').in('code', codes),
     );
     if (e2) throw e2;
     for (const a of att ?? []) {
@@ -142,7 +206,7 @@ export type ExamLinkView = ExamLink & { batch: { title: string; subject: { name:
 export async function fetchExamLink(code: string): Promise<ExamLinkView | null> {
   const { data, error } = await supabase
     .from('exam_links')
-    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, subject:subjects(name))')
+    .select('code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, mode, opens_at, starts_until, results_sent_at, batch:ticket_batches(title, subject:subjects(name))')
     .eq('code', code)
     .maybeSingle();
   if (error) throw error;
@@ -159,7 +223,7 @@ export async function fetchServerNow(): Promise<number | null> {
 export async function fetchAttempts(code: string): Promise<Attempt[]> {
   const { data, error } = await supabase
     .from('exam_attempts')
-    .select('id, code, ticket_id, lang, student_name, tg_username, tg_name, started_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, platform, device_conflicts, offline_count, offline_ms, last_seen_at, client_info, ticket:tickets(ticket_number)')
+    .select('id, code, ticket_id, lang, tg_user_id, student_name, tg_username, tg_name, started_at, deadline_at, finished_at, score, max_score, away_count, away_ms, away_since, away_closed_at, copy_count, platform, device_conflicts, offline_count, offline_ms, last_seen_at, client_info, ticket:tickets(ticket_number)')
     .eq('code', code)
     .order('started_at', { ascending: true })
     .limit(1000);
@@ -234,28 +298,29 @@ export async function callExamTeacher(action: 'link_send' | 'notify_closed', cod
   throw /Привяжите Telegram/.test(msg) ? new NotLinkedError(msg) : new Error(msg);
 }
 
-export interface InviteSource { code: string; created_at: string; batch: { title: string } | null }
-
-/** Свои прошлые запуски (кроме текущего), новые сверху — из них выбирают, кого пригласить снова */
-export async function fetchInviteSources(exceptCode: string): Promise<InviteSource[]> {
-  const { data, error } = await supabase
-    .from('exam_links')
-    .select('code, created_at, batch:ticket_batches(title)')
-    .neq('code', exceptCode)
-    .order('created_at', { ascending: false })
-    .limit(30);
-  if (error) throw error;
-  return (data ?? []) as unknown as InviteSource[];
-}
-
-/** Ссылка запуска code — ученикам прошлого запуска from (ids — выбранные попытки). Ответ сервера: { sent, failed } */
-export async function sendInvites(code: string, from: string, ids: string[]): Promise<{ sent: number; failed: number }> {
-  const { data, error } = await supabase.functions.invoke(inBaseRegion('tg-exam'), { body: { action: 'invite_send', code, from, ids } });
+/** Действие преподавателя tg-exam с ответом-объектом; ошибка сервера ({ error }) — исключение с её текстом */
+async function invokeTeacher(body: Record<string, unknown>): Promise<any> {
+  const { data, error } = await supabase.functions.invoke(inBaseRegion('tg-exam'), { body });
   let msg = '';
   if (error) msg = await functionErrorMessage(error);
   else if (data?.error) msg = String(data.error);
   if (msg) throw new Error(msg);
+  return data;
+}
+
+/**
+ * Приглашение на запуск code ученикам из общего списка прошлых учеников (tgIds — аккаунты Telegram, не больше INVITE_MAX).
+ * Сервер проверяет, что каждый был у этого преподавателя, и записывает их в exam_invites. Ответ: { sent, failed }
+ */
+export async function sendInvites(code: string, tgIds: string[]): Promise<{ sent: number; failed: number }> {
+  const data = await invokeTeacher({ action: 'invite_send', code, tgIds });
   return { sent: Number(data?.sent ?? 0), failed: Number(data?.failed ?? 0) };
+}
+
+/** Выдать итоги домашки сразу (после «Закрыть досрочно»): баллы и разбор ученикам, итог преподавателю. released: false — итоги уже были выданы */
+export async function releaseHomework(code: string): Promise<{ released: boolean }> {
+  const data = await invokeTeacher({ action: 'homework_release', code });
+  return { released: data?.released === true };
 }
 
 /** Рассылка разбора сдавшим ученикам (только для закрытого запуска). Ответ сервера: { sent, failed } */

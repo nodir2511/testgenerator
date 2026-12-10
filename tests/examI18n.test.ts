@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { examErrorText, examTexts, type ExamTexts } from '../src/exam/i18n';
+import { examErrorText, examTexts, examWhen, minutesRu, type ExamTexts } from '../src/exam/i18n';
 import { lobbyMinutesText, lobbyWaitText, waitText } from '../src/exam/examLogic';
 
 const ru = examTexts('ru');
@@ -106,8 +106,37 @@ describe('страница ученика: текст ошибки на язык
     expect(examErrorText(null, 'tg')).toBe(tg.errorFallback);
   });
   it('все коды ошибок действия ученика tg-exam переведены', () => {
-    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'question_locked', 'question_burned', 'not_started', 'session_not_started', 'review_not_ready', 'bad_report', 'report_no_question', 'report_limit']) {
+    for (const code of ['network', 'bad_init_data', 'bad_code', 'not_found', 'bad_name', 'no_tickets', 'start_failed', 'bad_question', 'bad_answer', 'question_locked', 'question_burned', 'not_started', 'session_not_started', 'review_not_ready', 'bad_report', 'report_no_question', 'report_limit', 'not_scheduled', 'not_open_yet', 'homework_over', 'results_pending']) {
       expect(tg.errors[code], code).toBeTruthy();
     }
+  });
+});
+
+describe('страница ученика: домашка', () => {
+  // Время по часам телефона: дата собрана в местном поясе, поэтому ответ не зависит от пояса машины
+  const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).toISOString();
+
+  it('время срока: дата и часы, в тот же день — только часы', () => {
+    expect(examWhen(at(12, 15), 'ru')).toBe('12 декабря в 15:00');
+    expect(examWhen(at(12, 15), 'tg')).toBe('12 декабр, соати 15:00');
+    expect(examWhen(at(12, 18), 'ru', at(12, 15))).toBe('18:00');
+    expect(examWhen(at(13, 9, 5), 'ru', at(12, 15))).toBe('13 декабря в 09:05');
+    expect(examWhen('не дата', 'ru')).toBe('');
+  });
+
+  it('минуты по-русски склоняются', () => {
+    expect([1, 2, 5, 11, 21, 22, 30, 45].map(minutesRu)).toEqual(['1 минута', '2 минуты', '5 минут', '11 минут', '21 минута', '22 минуты', '30 минут', '45 минут']);
+  });
+
+  it('экраны домашки на обоих языках', () => {
+    expect(ru.hwOpens('12 декабря в 15:00', '18:00', 30)).toBe('Домашка откроется 12 декабря в 15:00. Сдать можно до 18:00, на билет 30 минут.');
+    expect(tg.hwOpens('12 декабр, соати 15:00', '18:00', 30)).toContain('18:00');
+    expect(ru.hwStartHint(30, '18:00')).toBe('На билет 30 минут. Начать можно до 18:00.');
+    expect(tg.hwStartHint(30, '18:00')).toBe('Барои билет 30 дақиқа. То 18:00 оғоз кардан мумкин аст.');
+    expect(ru.hwAcceptedTitle).toBe('Работа принята');
+    expect(ru.hwAcceptedText).toBe('Ваш балл и разбор придут в бот, когда закончится срок и последний ученик сдаст билет.');
+    expect(ru.hwOverTitle).toBe('Срок домашки закончился');
+    expect(ru.hwStart).toBe('Начать билет');
+    expect(ru.hwRegister).toBe('Записаться');
   });
 });

@@ -30,7 +30,7 @@ export function ExamTicket({ code, lang, subject, deadline, questions: initialQu
   burned?: string[];
   /** Нарушение уже было (по данным сервера): шапка билета красная с самого начала */
   flagged?: boolean;
-  onFinished: (r: { score: number; max: number }) => void;
+  onFinished: (r: { score: number | null; max: number | null; pending?: boolean }) => void;
   /** Правило о выходах закрыло билет: наверху перечитают состояние и покажут итог */
   onAwayClosed: () => void;
 }) {

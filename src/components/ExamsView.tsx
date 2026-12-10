@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, Rocket, Users } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { EXAM_LINKS_KEY, fetchExamLinks, type ExamLinkRow } from '../lib/examLinks';
-import { linkState, summaryText } from '../lib/examView';
+import { homeworkStage, isHomework, linkState, summaryText } from '../lib/examView';
 import { Badge, Button, Card, EmptyState, PageHeader, SkeletonList } from './ui';
 import { LaunchDialog } from './exams/LaunchDialog';
 import { ExamBoard } from './exams/ExamBoard';
@@ -22,10 +22,14 @@ const fmtDate = (iso: string) => new Date(iso).toLocaleString('ru-RU', { day: '2
  */
 export const LaunchHeader: React.FC<{ link: ExamLinkRow; now: number; expanded: boolean; showAuthor: boolean; onToggle: () => void }> = ({ link: l, now, expanded, showAuthor, onToggle }) => {
   const state = linkState(l, now);
+  const hw = isHomework(l);
+  // Домашка: «Запланирована» до начала срока, затем «Идёт»; зала ожидания у неё нет
+  const scheduled = hw && homeworkStage(l, now) === 'scheduled';
   const badges = (
     <>
-      <Badge tone={state === 'open' ? 'success' : state === 'waiting' ? 'info' : 'neutral'}>{state === 'open' ? 'Идёт' : state === 'waiting' ? 'Ожидание' : 'Закрыт'}</Badge>
-      {l.review_sent_at && <Badge tone="info">разбор отправлен</Badge>}
+      {hw && <Badge tone="info">Домашка</Badge>}
+      <Badge tone={scheduled ? 'info' : state === 'open' ? 'success' : state === 'waiting' ? 'info' : 'neutral'}>{scheduled ? 'Запланирована' : state === 'open' ? 'Идёт' : state === 'waiting' ? 'Ожидание' : 'Закрыт'}</Badge>
+      {l.review_sent_at && <Badge tone="info">{hw ? 'итоги отправлены' : 'разбор отправлен'}</Badge>}
     </>
   );
   return (
@@ -34,7 +38,7 @@ export const LaunchHeader: React.FC<{ link: ExamLinkRow; now: number; expanded: 
         <div className="font-semibold text-slate-900 break-words sm:truncate">{l.batch?.title ?? 'Набор удалён'}</div>
         <div className="text-sm text-slate-600 flex flex-wrap gap-x-3">
           {l.batch?.subject?.name && <span>{l.batch.subject.name}</span>}
-          <span>до {fmtDate(l.closes_at)}</span>
+          <span>{hw ? `с ${fmtDate(l.opens_at ?? l.created_at)} до ${fmtDate(l.starts_until ?? l.closes_at)}` : `до ${fmtDate(l.closes_at)}`}</span>
           <span>{summaryText(l.counts, state)}</span>
           {showAuthor && l.creator && <span>Автор: {l.creator.full_name || l.creator.email}</span>}
         </div>
@@ -81,7 +85,7 @@ export const ExamsView: React.FC = () => {
       <PageHeader
         icon={Users}
         title="Билеты классу"
-        description="Запустите набор билетов, и ученики пройдут их в Telegram. Результаты появятся здесь."
+        description="Запустите набор билетов в классе или задайте домашку на срок — ученики пройдут билеты в Telegram. Результаты появятся здесь."
         actions={launchBtn}
       />
 

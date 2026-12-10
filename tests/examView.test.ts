@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  canLaunchByUser, sessionEndOf, canStartSession, finishedInSession, startedMinutesNotice, buildExamUrl, linkState, attemptState, remainingMinutes, countAttempts, sortLinks, mapAttemptRow, timesRu, formatAwayMs, awayView, newAwayNames, awayToastText, newCopyNames, copyToastText, awayStrictLabel, canLaunchBatch, formatScore, summaryText, reviewSendState, reviewConfirmText, reviewResultText,
+  canLaunchByUser, sessionEndOf, canStartSession, homeworkStage, sessionStartFor, pendingInvites, homeworkSummary, homeworkCloseText, homeworkWindowCheck, homeworkExtendError, toLocalInput, fromLocalInput, filterStudents, pickAllCapped, finishedInSession, startedMinutesNotice, buildExamUrl, linkState, attemptState, remainingMinutes, countAttempts, sortLinks, mapAttemptRow, timesRu, formatAwayMs, awayView, newAwayNames, awayToastText, newCopyNames, copyToastText, awayStrictLabel, canLaunchBatch, formatScore, summaryText, reviewSendState, reviewConfirmText, reviewResultText,
 } from '../src/lib/examView';
 
 const NOW = Date.parse('2026-11-22T10:00:00.000Z');
@@ -248,4 +248,117 @@ describe('тексты разбора', () => {
   it('подтверждение', () => expect(reviewConfirmText(5, false)).toBe('Ученики увидят свои ошибки и верные ответы. Отправить 5 ученикам?'));
   it('повторное подтверждение', () => expect(reviewConfirmText(5, true)).toBe('Разбор уже отправляли. Отправить ещё раз?'));
   it('итог', () => expect(reviewResultText(4, 1)).toBe('Отправлено: 4, не доставлено: 1'));
+});
+
+// ---------------- Домашка ----------------
+describe('домашка: попытка по своему deadline_at', () => {
+  const at = (hm: string) => Date.parse(`2026-12-12T${hm}:00.000Z`);
+  const hiso = (hm: string) => new Date(at(hm)).toISOString();
+  // срок 15:00–18:00, 30 мин; closes_at = 18:30
+  const hw = { mode: 'homework' as const, session_start_at: null, duration_min: 30, closed_at: null, closes_at: hiso('18:30'), opens_at: hiso('15:00'), starts_until: hiso('18:00'), results_sent_at: null as string | null, created_at: hiso('14:00') };
+  const a = { id: 'h1', student_name: 'Алиев Тимур', tg_username: 'timur', tg_name: null, ticket: { ticket_number: 3 }, finished_at: null as string | null, score: null as number | null, max_score: null as number | null, started_at: hiso('17:59'), deadline_at: hiso('18:29') };
+
+  it('начал в 17:59 — в 18:10 идёт, хотя срок начала кончается в 18:00', () => {
+    const r = mapAttemptRow(a, at('18:10'), hw);
+    expect(r.status).toBe('running');
+    expect(r.note).toBe('идёт, осталось 19 мин');
+  });
+  it('в 18:05 (после конца срока начала) — всё ещё идёт', () => expect(mapAttemptRow(a, at('18:05'), hw).status).toBe('running'));
+  it('в 18:30 — время вышло', () => expect(mapAttemptRow(a, at('18:30'), hw).status).toBe('timeout'));
+  it('сданная попытка — «сдал» без общего старта сессии', () => {
+    const r = mapAttemptRow({ ...a, finished_at: hiso('18:20'), score: 7, max_score: 10 }, at('18:25'), hw);
+    expect(r).toMatchObject({ status: 'finished', score: '7 / 10', took: 'за 21 мин' });
+  });
+  it('закрыт досрочно раньше своего конца — не «идёт»', () => {
+    expect(mapAttemptRow(a, at('18:10'), { ...hw, closed_at: hiso('18:05') }).status).toBe('timeout');
+  });
+  it('«Вернуть в билет» — пока идёт своё время и итоги не выданы', () => {
+    const closed = { ...a, finished_at: hiso('18:05'), away_count: 3, away_closed_at: hiso('18:05'), score: 2, max_score: 10 };
+    expect(mapAttemptRow(closed, at('18:10'), hw).canReopen).toBe(true);
+    expect(mapAttemptRow(closed, at('18:30'), hw).canReopen).toBe(false);
+    expect(mapAttemptRow(closed, at('18:10'), { ...hw, results_sent_at: hiso('18:09') }).canReopen).toBe(false);
+  });
+  it('сводка считает по своему концу каждой попытки', () => {
+    const list = [a, { ...a, deadline_at: hiso('18:05') }, { ...a, finished_at: hiso('17:00') }];
+    expect(countAttempts(list, at('18:10'), hw)).toEqual({ finished: 1, running: 1, timeout: 1, notStarted: 0 });
+  });
+  it('состояние запуска: до начала срока не «ожидание», а идёт; итоги выданы — закрыт', () => {
+    expect(linkState(hw, at('14:30'))).toBe('open');
+    expect(linkState(hw, at('18:10'))).toBe('open');
+    expect(linkState({ ...hw, results_sent_at: hiso('18:20') }, at('18:21'))).toBe('closed');
+    expect(linkState(hw, at('18:31'))).toBe('expired');
+  });
+  it('этап домашки', () => {
+    expect(homeworkStage(hw, at('14:30'))).toBe('scheduled');
+    expect(homeworkStage(hw, at('15:00'))).toBe('open');
+    expect(homeworkStage(hw, at('18:10'))).toBe('finishing');
+    expect(homeworkStage({ ...hw, closed_at: hiso('16:00') }, at('16:01'))).toBe('over');
+  });
+  it('разбор и Excel: у домашки считаются все сданные попытки', () => {
+    expect(finishedInSession(hiso('17:00'), sessionStartFor(hw))).toBe(true);
+    expect(sessionStartFor(L({ session_start_at: iso(-5) }))).toBe(iso(-5));
+  });
+});
+
+describe('домашка: приглашённые без попытки', () => {
+  const invites = [
+    { tgUserId: '11', name: 'Юсупова Малика', source: 'invited' as const },
+    { tgUserId: '12', name: 'Бобоев Али', source: 'registered' as const },
+    { tgUserId: '13', name: 'Каримов Саид', source: 'invited' as const },
+  ];
+  it('строки «Приглашён, не начинал» / «Записался, не начинал», кто начал — не попадает', () => {
+    const rows = pendingInvites(invites, [{ tg_user_id: 13 }]);
+    expect(rows).toEqual([
+      { id: '12', name: 'Бобоев Али', note: 'Записался, не начинал', source: 'registered' },
+      { id: '11', name: 'Юсупова Малика', note: 'Приглашён, не начинал', source: 'invited' },
+    ]);
+  });
+  it('шапка домашки', () => {
+    const t = homeworkSummary({ opens_at: '2026-12-12T10:00:00Z', starts_until: '2026-12-12T13:00:00Z', duration_min: 30 }, { started: 5, finished: 3, notStarted: 2 });
+    expect(t).toMatch(/^Домашка · с \d\d\.\d\d \d\d:\d\d до \d\d\.\d\d \d\d:\d\d · 30 мин · начали 5 · сдали 3 · не начинали 2$/);
+  });
+  it('подтверждение досрочного закрытия', () => {
+    expect(homeworkCloseText(2)).toMatch(/^Ещё решают: 2\. Их билеты закроются сейчас с сохранёнными ответами\./);
+  });
+});
+
+describe('домашка: проверка срока', () => {
+  const H = 3_600_000;
+  it('по умолчанию (сейчас … +3 ч) — без ошибки', () => {
+    expect(homeworkWindowCheck(new Date(NOW), new Date(NOW + 3 * H), NOW)).toEqual({ opensAt: new Date(NOW), error: null });
+  });
+  it('начало в прошлом — значит сейчас', () => {
+    expect(homeworkWindowCheck(new Date(NOW - 10 * 60_000), new Date(NOW + H), NOW).opensAt.getTime()).toBe(NOW);
+  });
+  it('конец не позже начала', () => expect(homeworkWindowCheck(new Date(NOW + H), new Date(NOW + H), NOW).error).toMatch(/позже начала/));
+  it('срок длиннее 24 часов', () => expect(homeworkWindowCheck(new Date(NOW), new Date(NOW + 24 * H + 60_000), NOW).error).toMatch(/24 час/));
+  it('ровно 24 часа — можно', () => expect(homeworkWindowCheck(new Date(NOW), new Date(NOW + 24 * H), NOW).error).toBeNull());
+  it('начало дальше 7 дней', () => expect(homeworkWindowCheck(new Date(NOW + 7 * 24 * H + 60_000), new Date(NOW + 8 * 24 * H), NOW).error).toMatch(/7 дней/));
+  it('пустая дата', () => expect(homeworkWindowCheck(new Date(NaN), new Date(NOW + H), NOW).error).toMatch(/Укажите/));
+  it('продление: позже нынешнего конца и не дальше 24 ч от начала', () => {
+    const l = { opens_at: new Date(NOW - H).toISOString(), starts_until: new Date(NOW + H).toISOString() };
+    expect(homeworkExtendError(l, new Date(NOW + 2 * H), NOW)).toBeNull();
+    expect(homeworkExtendError(l, new Date(NOW + H), NOW)).toMatch(/позже нынешнего/);
+    expect(homeworkExtendError(l, new Date(NOW + 23 * H + 60_000), NOW)).toMatch(/24 час/);
+  });
+  it('поле даты и времени браузера: туда и обратно', () => {
+    const d = new Date(2026, 11, 12, 15, 5);
+    expect(toLocalInput(d.getTime())).toBe('2026-12-12T15:05');
+    expect(fromLocalInput('2026-12-12T15:05')?.getTime()).toBe(d.getTime());
+    expect(fromLocalInput('')).toBeNull();
+  });
+});
+
+describe('список прошлых учеников', () => {
+  const list = [
+    { tgUserId: '1', name: 'Алиев Тимур', lang: 'ru' as const, lastAt: iso(-10) },
+    { tgUserId: '2', name: 'Каримова Зарина', lang: 'tg' as const, lastAt: iso(-20) },
+    { tgUserId: '3', name: 'алимов Саид', lang: 'ru' as const, lastAt: iso(-30) },
+  ];
+  it('поиск по имени без учёта регистра', () => expect(filterStudents(list, ' али').map((s) => s.tgUserId)).toEqual(['1', '3']));
+  it('пустой поиск — все', () => expect(filterStudents(list, '')).toHaveLength(3));
+  it('«Отметить всех» добавляет видимых, но не больше предела', () => {
+    expect([...pickAllCapped(new Set(['9']), list, 3)]).toEqual(['9', '1', '2']);
+    expect(pickAllCapped(new Set(), list, 100).size).toBe(3);
+  });
 });

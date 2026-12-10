@@ -25,10 +25,22 @@
 //   start — вход в зал ожидания (вариант, имя, язык); вопросы ученик получает только когда часы сервера дошли
 //   до exam_links.session_start_at (преподаватель нажал «Начать»); конец у всех общий — effEnd(запуска).
 //   Привязка к аккаунту сайта не нужна; личность — id из подписи. Данных tg-app здесь нет.
+//   «Домашка» (exam_links.mode = 'homework'): срок начала opens_at..starts_until, зала ожидания и общего старта нет.
+//   До срока ученик записывается (register → exam_invites, source 'registered'); в срок start создаёт попытку со
+//   своим концом deadline_at = сейчас + duration_min (полные минуты, даже за концом срока; attemptWindow); после
+//   срока — homework_over. Балл и разбор не отдаются (open: finished.pending, submit: pending, review: results_pending),
+//   пока у запуска нет results_sent_at: итоги выдаёт releaseHomework, когда закончили все или запуск закрыт.
 //   Ключи ответов (is_correct, correct_match_id, correct_numeric_answer) ученик получает только
 //   в review — после сдачи и после того, как преподаватель отправил разбор. Баллы считает сервер.
-// Преподаватель (Authorization: Bearer <JWT сайта>): review_send, link_send, invite_send, notify_closed.
-//   invite_send — ссылка нового запуска ученикам своего прошлого запуска (всем или выбранным), личным сообщением бота.
+// Преподаватель (Authorization: Bearer <JWT сайта>): review_send, link_send, invite_send, notify_closed, homework_release.
+//   invite_send {code, tgIds} — ссылка запуска выбранным ученикам из общего списка прошлых (RPC exam_past_students);
+//   каждый должен быть в попытках запусков автора; пишет exam_invites (source 'invited'). Прежний вид {code, from, ids}
+//   (ученики одного прошлого запуска) пока принимается — для страницы сайта, выложенной до «Домашки».
+//   homework_release {code} — после «Закрыть досрочно» выдать итоги домашки сразу → {ok, released}.
+// Расписание (pg_cron, заголовок x-cron-secret = RELEASE_NOTIFY_SECRET): homework_tick — по каждой домашке без итогов
+//   напоминания («открылась» / «скоро конец», reminderDue; отметка remind_*_at занимается атомарно) и выдача итогов.
+//   Итоги уходят ровно один раз: update exam_links … where results_sent_at is null and (closed_at is not null or
+//   starts_until <= now) returning — строку получает только один вызов (тик и homework_release одновременно — тоже).
 //   Доступ: автор запуска (exam_links.created_by) или главный админ (profiles.is_owner).
 //
 // Таблицы exam_links и exam_attempts (supabase/sql/exam_links.sql) пишет только эта функция
@@ -40,7 +52,7 @@
 // сохранение каждого ответа, уход со страницы), преподаватель — 30 в минуту; неверная подпись, неверный JWT
 // и превышение лимита — в security_events.
 // Деплой:  supabase functions deploy tg-exam --no-verify-jwt
-// Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot);
+// Секреты: TELEGRAM_BOT_TOKEN (тот же, что у telegram-bot); RELEASE_NOTIFY_SECRET (тот же, что у release-notify) — для homework_tick;
 //          необязательно EXAM_URL (по умолчанию https://testgenerator-3s51.vercel.app/tg/exam).
 // SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY задаёт сам Supabase.
 // initData и токены не логируются.
@@ -49,12 +61,13 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { logServerError } from '../_shared/serverErrors.ts';
 import {
   awayMs, awayUsed, AWAY_LIMIT_COUNT, AWAY_LIMIT_MS, chunkLines, cleanDevice, cleanPlatform, cleanSignals, cleanWin, sameWin, winEpochOf, burnTarget, burnedOf, deviceCheck, isPhonePlatform, noBackQuestions, noBackVisibleIndex, OFFLINE_GAP_MS, inviteTargets, inviteText, closedSummary, examLang, LINK_SEND_BUTTON, linkSendText, pickVariant, publicSnapshot, reviewButtonText, reviewHead, reviewJustSent, reviewLines, reviewSnapshot, scoreAttempt,
-  sessionEnd, sessionPhase, shuffleOptions, tgPlain, ctxSelect, splitCtx,
+  sessionEnd, sessionPhase, shuffleOptions, tgPlain, ctxSelect, splitCtx, INVITE_MAX,
+  attemptWindow, homeworkPhase, releaseDue, reminderDue, reminderTargets, homeworkInviteText, homeworkReminderText, homeworkResultText,
   type ExamAnswer, type ExamAnswers, type ExamQuestion,
 } from '../_shared/exam.ts';
 import { verifyInitData, type TgInitUser } from '../_shared/tgInitData.ts';
 import { corsFor } from '../_shared/cors.ts';
-import { clientIp, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
+import { clientIp, cronAuthorized, logSecurityEvent, rateLimitOk, RATE_LIMITED_TEXT } from '../_shared/security.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -62,6 +75,8 @@ const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN')!;
 // Без токена подпись initData проверялась бы пустым ключом, который может вычислить кто угодно
 if (!BOT_TOKEN) throw new Error('TELEGRAM_BOT_TOKEN is not set');
 const EXAM_URL = Deno.env.get('EXAM_URL') || 'https://testgenerator-3s51.vercel.app/tg/exam';
+// Секрет расписания (тот же, что у release-notify): homework_tick принимается только с заголовком x-cron-secret
+const CRON_SECRET = Deno.env.get('RELEASE_NOTIFY_SECRET');
 
 const sb = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
@@ -84,6 +99,9 @@ type Link = {
   code: string; batch_id: string; created_by: string; created_at: string; closes_at: string; closed_at: string | null;
   duration_min: number; review_sent_at: string | null; session_start_at: string | null; away_strict: boolean | null; no_back: boolean | null;
   phone_only: boolean | null; no_late: boolean | null;
+  /** «В классе» (class) или «Домашка» (homework); у домашки срок начала opens_at..starts_until и итоги results_sent_at */
+  mode: string | null; opens_at: string | null; starts_until: string | null; results_sent_at: string | null;
+  remind_open_at: string | null; remind_close_at: string | null;
   batch: { title: string | null; generation_params: any; subject: { name: string | null } | null } | null;
 };
 type Attempt = {
@@ -105,7 +123,7 @@ type Attempt = {
 };
 type QCache = Map<string, ExamQuestion[]>;
 
-const LINK_COLS = 'code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, batch:ticket_batches(title, generation_params, subject:subjects(name))';
+const LINK_COLS = 'code, batch_id, created_by, created_at, closes_at, closed_at, duration_min, review_sent_at, session_start_at, away_strict, no_back, phone_only, no_late, mode, opens_at, starts_until, results_sent_at, remind_open_at, remind_close_at, batch:ticket_batches(title, generation_params, subject:subjects(name))';
 const ATTEMPT_COLS = 'id, code, tg_user_id, student_name, ticket_id, started_at, deadline_at, finished_at, answers, score, max_score, lang, away_count, away_ms, away_base_count, away_base_ms, away_closed_at, pos, device_id, platform, client_info, win_epoch, copy_count, burned';
 const ATTEMPT_VIEW_COLS = `${ATTEMPT_COLS}, ticket:tickets(ticket_number)`;
 
@@ -113,6 +131,8 @@ const ms = (iso: string | null | undefined) => {
   const t = iso ? new Date(iso).getTime() : NaN;
   return Number.isNaN(t) ? Infinity : t;
 };
+/** Время из базы → ISO (UTC) для страницы и текстов; пусто — пустая строка */
+const isoOf = (v: string | null | undefined) => { const t = ms(v); return Number.isFinite(t) ? new Date(t).toISOString() : ''; };
 /** Ссылка принимает новых учеников и ответы: не закрыта преподавателем и не истекла */
 const linkOpen = (l: Link, now: Date) => !l.closed_at && ms(l.closes_at) > now.getTime();
 /**
@@ -124,9 +144,20 @@ const effEnd = (l: Link) => Math.min(sessionEnd(l)?.getTime() ?? Infinity, ms(l.
 type Phase = 'waiting' | 'countdown' | 'running' | 'ended';
 /** Фаза запуска по часам сервера (никогда — по данным клиента) */
 const phaseOf = (l: Link, now: Date): Phase => (now.getTime() >= effEnd(l) ? 'ended' : sessionPhase(l, now));
-/** Состояние незавершённой попытки = фаза запуска; сданная — finished; приём закончен — expired */
+/** «Домашка»: каждый ученик начинает сам в срок opens_at..starts_until, у попытки свой конец (attemptWindow) */
+const isHw = (l: Link) => l.mode === 'homework';
+/** Состояние срока домашки (scheduled / open / over) по часам сервера */
+const hwPhase = (l: Link, now: Date) => homeworkPhase({ opens_at: l.opens_at ?? '', starts_until: l.starts_until ?? '', closed_at: l.closed_at }, now);
+/** Итоги домашки ещё не выданы: балл и разбор ученику не отдаются */
+const hwPending = (l: Link) => isHw(l) && !l.results_sent_at;
+/** Конец приёма ответов этой попытки (мс): в классе — effEnd(запуска), в домашке — свой deadline_at (раньше — закрытие) */
+const attemptEnd = (l: Link, a: Attempt) => (isHw(l) ? attemptWindow(l, a).end : effEnd(l));
+/** Запуск больше не принимает новых учеников: в классе — фаза ended, в домашке — срок кончился или закрыта */
+const linkOver = (l: Link, now: Date) => (isHw(l) ? hwPhase(l, now) === 'over' : phaseOf(l, now) === 'ended');
+/** Состояние незавершённой попытки = фаза запуска (домашка — идёт до своего конца); сданная — finished; приём закончен — expired */
 const stateOf = (a: Attempt, l: Link, now: Date): 'finished' | 'expired' | Exclude<Phase, 'ended'> => {
   if (a.finished_at) return 'finished';
+  if (isHw(l)) return now.getTime() >= attemptEnd(l, a) ? 'expired' : 'running';
   const p = phaseOf(l, now);
   return p === 'ended' ? 'expired' : p;
 };
@@ -134,7 +165,9 @@ const stateOf = (a: Attempt, l: Link, now: Date): 'finished' | 'expired' | Exclu
  * Попытка сдана в начатой сессии (вопросы ученик видел). Закрытие запуска в ожидании или во время отсчёта
  * сдаёт попытки с нулём (finished_at = closed_at раньше старта) — такому ученику показываем «закрыто», а не балл и разбор.
  */
-const inSession = (a: Attempt, l: Link) => !!l.session_start_at && !!a.finished_at && ms(a.finished_at) > ms(l.session_start_at);
+const inSession = (a: Attempt, l: Link) =>
+  isHw(l) ? !!a.finished_at // в домашке попытка появляется по «Начать билет»: вопросы ученик видел
+    : !!l.session_start_at && !!a.finished_at && ms(a.finished_at) > ms(l.session_start_at);
 /** Язык билета выбирает ученик перед началом (exam_attempts.lang); без попытки — русский */
 const langOf = (a: Attempt | null): 'ru' | 'tg' => examLang(a?.lang);
 
@@ -205,7 +238,9 @@ async function finalize(a: Attempt, cache: QCache): Promise<Attempt> {
 }
 
 /**
- * При любом обращении к запуску: когда приём ответов закончился (now >= effEnd: конец общей сессии, закрытие
+ * Домашка: у каждого ученика свой конец (deadline_at), поэтому сдаются попытки, чей срок прошёл; после закрытия
+ * или истечения ссылки — все.
+ * «В классе» — при любом обращении к запуску: когда приём ответов закончился (now >= effEnd: конец общей сессии, закрытие
  * преподавателем или истечение ссылки — в том числе до старта сессии, тогда с нулём), все незавершённые попытки
  * сдаются сами; сданные без балла досчитываются. Сбой на одной попытке не ломает запуск: пишем в журнал и идём дальше.
  */
@@ -213,8 +248,11 @@ async function finishExpired(l: Link, now: Date, cache: QCache) {
   try {
     const ended = now.getTime() >= effEnd(l);
     const none = Promise.resolve({ data: [] as Attempt[], error: null });
+    // Домашка: пока запуск не закрыт и не истёк, сдаются только попытки, у которых прошёл свой deadline_at
+    const ownDeadline = isHw(l) && !ended;
     const [open, unscored] = await Promise.all([
-      ended ? sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', l.code).is('finished_at', null).limit(500) : none,
+      ownDeadline ? sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', l.code).is('finished_at', null).lte('deadline_at', now.toISOString()).limit(500)
+        : ended ? sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', l.code).is('finished_at', null).limit(500) : none,
       sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', l.code).not('finished_at', 'is', null).is('score', null).limit(500),
     ]);
     if (open.error) throw open.error;
@@ -318,18 +356,30 @@ async function ticketNumber(a: Attempt): Promise<number | null> {
   return (data as any)?.ticket_number ?? null;
 }
 
+type Invite = { student_name: string; lang: string | null; source: string };
+/** Приглашение или запись ученика на домашку (exam_invites): имя и язык для подстановки, признак «записан» */
+async function readInvite(code: string, tgUserId: number): Promise<Invite | null> {
+  const { data, error } = await sb.from('exam_invites').select('student_name, lang, source').eq('code', code).eq('tg_user_id', tgUserId).maybeSingle();
+  if (error) throw error;
+  return (data as Invite) ?? null;
+}
+
 /**
  * Ответ ученику. Фаза — только по часам сервера (now) против session_start_at запуска.
  * waiting / countdown: только номер варианта (и время старта) — ни вопросов, ни снимков: вопросы читаются из базы
  * лишь в ветке running. running: снимки без ответов (publicSnapshot), свои ответы и общий конец сессии.
  */
-async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache) {
+async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache, tgUserId?: number) {
+  const hw = isHw(l);
   const base = {
     now: Date.now(), // часы сервера (мс): клиент считает по ним остаток времени
     title: l.batch?.title ?? '',
     subject: l.batch?.subject?.name ?? '',
-    minutes: l.session_start_at ? l.duration_min : null, // до «Начать» время не выбрано
+    // До «Начать» время не выбрано; у домашки минуты заданы при запуске
+    minutes: hw || l.session_start_at ? l.duration_min : null,
     lang: langOf(a),
+    mode: hw ? 'homework' as const : 'class' as const,
+    ...(hw ? { homework: { opensAt: isoOf(l.opens_at), startsUntil: isoOf(l.starts_until), minutes: l.duration_min } } : {}),
   };
   if (a && !a.finished_at && stateOf(a, l, now) === 'expired') a = await finalize(a, cache); // приём закончен — сдаём
   // Ученик вернулся после долгого выхода, а сообщение о возвращении ещё не дошло: правило проверяем и здесь
@@ -340,6 +390,17 @@ async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache)
     if (a.score == null) a = await finalize(a, cache); // сдана, но балл не записан (сбой) — досчитываем
     // awayClosed — билет закрыло правило о выходах; canReturn — сессия ещё идёт, преподаватель может вернуть в билет
     const awayClosed = !!a.away_closed_at;
+    if (hw) {
+      // Домашка: балл и разбор — только после выдачи итогов (когда закончили все), иначе «Работа принята»
+      const pending = !l.results_sent_at;
+      const canReturn = awayClosed && pending && now.getTime() < attemptWindow(l, a).end;
+      return {
+        ...base, state: 'finished' as const,
+        attempt: pending
+          ? { score: null, max: null, pending: true, review: false, awayClosed, canReturn }
+          : { score: a.score ?? 0, max: a.max_score ?? 0, review: true, awayClosed, canReturn: false },
+      };
+    }
     return {
       ...base, state: 'finished' as const,
       attempt: { score: a.score ?? 0, max: a.max_score ?? 0, review: !!l.review_sent_at, awayClosed, canReturn: awayClosed && phaseOf(l, now) === 'running' },
@@ -363,7 +424,8 @@ async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache)
       state: 'running' as const,
       attempt: {
         ticketNumber: num,
-        deadline: new Date(effEnd(l)).toISOString(), // общий конец сессии (раньше — если запуск закрыт)
+        // Общий конец сессии (раньше — если запуск закрыт); в домашке — свой deadline_at попытки
+        deadline: new Date(attemptEnd(l, a)).toISOString(),
         // Пустое место (вопроса не нашлось) — только тип, без остальных полей снимка.
         // Порядок вариантов и пунктов соответствия — свой у каждого ученика (от id попытки), один и тот же при перезаходе
         // Без возврата к вопросам — на телефон уходит только текущий вопрос, у остальных лишь тип
@@ -381,6 +443,16 @@ async function studentView(l: Link, a: Attempt | null, now: Date, cache: QCache)
         flagged: isFlagged(a),
       },
     };
+  }
+  if (hw) {
+    // Домашка без попытки: до начала — запись, в сроке — «Начать билет», после — «срок закончился»
+    const ph = hwPhase(l, now);
+    // over — домашка для ученика закончилась (срок прошёл или закрыта досрочно), а попытки не было
+    if (ph === 'over' || !l.batch) return { ...base, state: 'closed' as const, ...(ph === 'over' ? { over: true } : {}) };
+    const inv = tgUserId != null ? await readInvite(l.code, tgUserId) : null;
+    const known = inv ? { studentName: inv.student_name, lang: examLang(inv.lang) } : {};
+    if (ph === 'scheduled') return { ...base, state: 'scheduled' as const, registered: !!inv, ...known };
+    return { ...base, state: 'new' as const, session: 'homework' as const, ...known };
   }
   // Попытки нет: войти можно, пока ссылка открыта и сессия не кончилась (опоздавший получает остаток общего времени)
   const p = phaseOf(l, now);
@@ -499,7 +571,9 @@ async function studentAction(
   // а состояние этой попытки считается ниже (stateOf + finalize); остальные действия подчищают запуск.
   // open в ожидании и отсчёте (опрос раз в 3 с от каждого ученика) — без подчистки: по уже загруженной строке
   // запуска он не закрыт и не истёк, сдавать нечего; лишние запросы к базе не нужны
-  const lobby = action === 'open' && ['waiting', 'countdown'].includes(phaseOf(l, now));
+  // Домашка до начала срока (open и запись register) — то же: попыток ещё нет
+  const lobby = isHw(l) ? (action === 'open' || action === 'register') && hwPhase(l, now) === 'scheduled'
+    : action === 'open' && ['waiting', 'countdown'].includes(phaseOf(l, now));
   // focus (уход со страницы и возвращение) тоже лёгкий: одно обновление своей попытки
   let a = ctx.a;
   // Подчистка могла сдать и эту попытку — тогда попытку перечитываем (редкие действия: open идущего билета, start, submit, разбор)
@@ -516,12 +590,31 @@ async function studentAction(
 
   switch (action) {
     case 'open':
-      return json(await studentView(l, a, now, cache));
+      return json(await studentView(l, a, now, cache, tgUser.id));
+
+    case 'register': {
+      // Домашка до начала срока: ученик записывается (имя, язык) и ждёт; бот напомнит, когда откроется
+      if (!isHw(l) || hwPhase(l, now) !== 'scheduled') {
+        return json({ error: 'not_scheduled', message: 'Запись закрыта: срок домашки уже идёт или закончился.' }, 409);
+      }
+      const name = cleanName(body.name);
+      if (!name) return json({ error: 'bad_name', message: 'Введите фамилию и имя (от 2 до 80 знаков).' }, 400);
+      const lang = examLang(body.lang);
+      // Новая строка — «записался»; у приглашённого source остаётся invited, обновляются имя и язык
+      const { error: iErr } = await sb.from('exam_invites').upsert({
+        code, tg_user_id: tgUser.id, student_name: name, lang, source: 'registered',
+      }, { onConflict: 'code,tg_user_id', ignoreDuplicates: true });
+      if (iErr) throw iErr;
+      const { error: uErr } = await sb.from('exam_invites').update({ student_name: name, lang }).eq('code', code).eq('tg_user_id', tgUser.id);
+      if (uErr) throw uErr;
+      return json(await studentView(l, null, now, cache, tgUser.id));
+    }
 
     case 'start': {
-      if (a) return json(await studentView(l, a, now, cache)); // повторный start — та же попытка
+      if (a) return json(await studentView(l, a, now, cache, tgUser.id)); // повторный start — та же попытка
+      if (isHw(l)) return await startHomework(l, body, tgUser, now, cache);
       // Вход в зал: пока ссылка открыта и сессия не кончилась; опоздавший сразу попадает в идущую сессию
-      if (!linkOpen(l, now) || !l.batch || phaseOf(l, now) === 'ended') return json(await studentView(l, null, now, cache));
+      if (!linkOpen(l, now) || !l.batch || phaseOf(l, now) === 'ended') return json(await studentView(l, null, now, cache, tgUser.id));
       if (l.no_late === true && l.session_start_at) {
         return json({ error: 'late_closed', message: 'Вход закрыт: билет уже начался. Обратитесь к преподавателю.' }, 403);
       }
@@ -546,11 +639,11 @@ async function studentAction(
         const refused = await deviceGate(l, a, action, body);
         if (refused) return refused;
       }
-      return json(await studentView(l, a, now, cache));
+      return json(await studentView(l, a, now, cache, tgUser.id));
     }
 
     case 'save': {
-      if (!a) return json({ ok: false, state: linkOpen(l, now) && phaseOf(l, now) !== 'ended' ? 'new' : 'closed', now: Date.now() });
+      if (!a) return json({ ok: false, state: linkOpen(l, now) && !linkOver(l, now) ? 'new' : 'closed', now: Date.now() });
       const st = stateOf(a, l, now);
       // До session_start_at (ожидание и отсчёт) — ничего не пишем; база тоже отказала бы
       if (st === 'waiting' || st === 'countdown') return json({ ok: false, state: 'waiting', now: Date.now() });
@@ -583,7 +676,9 @@ async function studentAction(
       const cur = await readAttemptById(a.id);
       // Попытка не сдана и приём, по часам функции, не кончился — расхождение часов функции и базы на границе
       // старта (миллисекунды): ответ не записан, клиент перечитает состояние
-      if (cur && !cur.finished_at && phaseOf(fresh, new Date()) !== 'ended') return json({ ok: false, state: 'waiting', now: Date.now() });
+      if (cur && !cur.finished_at && (isHw(fresh) ? stateOf(cur, fresh, new Date()) === 'running' : phaseOf(fresh, new Date()) !== 'ended')) {
+        return json({ ok: false, state: 'waiting', now: Date.now() });
+      }
       return json({ ok: false, state: cur?.finished_at && inSession(cur, fresh) ? 'finished' : 'closed', now: Date.now() });
     }
 
@@ -662,6 +757,8 @@ async function studentAction(
       }
       // После срока тоже сдаёт — с теми ответами, что успели сохраниться
       const done = await finalize(a, cache);
+      // Домашка: балл — только когда закончили все (итоги придут в бот)
+      if (hwPending(l)) return json({ score: null, max: null, pending: true, now: Date.now() });
       return json({ score: done.score ?? 0, max: done.max_score ?? 0, now: Date.now() });
     }
 
@@ -669,6 +766,9 @@ async function studentAction(
       return await studentReport(l, a, body, tgUser);
 
     case 'review': {
+      if (a?.finished_at && hwPending(l)) {
+        return json({ error: 'results_pending', message: 'Балл и разбор придут в бот, когда закончится срок и последний ученик сдаст билет.' }, 403);
+      }
       if (!a?.finished_at || !l.review_sent_at || !inSession(a, l)) {
         return json({ error: 'review_not_ready', message: 'Разбор появится, когда преподаватель его отправит.' }, 403);
       }
@@ -685,6 +785,39 @@ async function studentAction(
     }
   }
   return json({ error: 'Неизвестное действие' }, 400);
+}
+
+/**
+ * «Начать билет» в домашке: только в срок (opens_at..starts_until, не закрыта). Попытка со случайным вариантом,
+ * started_at = сейчас, deadline_at = сейчас + duration_min — полные минуты, даже если конец за пределами срока.
+ */
+async function startHomework(l: Link, body: any, tgUser: TgInitUser, now: Date, cache: QCache): Promise<Response> {
+  const ph = hwPhase(l, now);
+  if (ph === 'scheduled') return json({ error: 'not_open_yet', message: 'Домашка ещё не открылась.' }, 409);
+  if (ph === 'over' || !linkOpen(l, now)) return json({ error: 'homework_over', message: 'Срок домашки закончился.' }, 409);
+  if (!l.batch) return json(await studentView(l, null, now, cache, tgUser.id));
+  // Имя — из формы; не ввёл — из записи или приглашения
+  const name = cleanName(body.name) ?? cleanName((await readInvite(l.code, tgUser.id))?.student_name);
+  if (!name) return json({ error: 'bad_name', message: 'Введите фамилию и имя (от 2 до 80 знаков).' }, 400);
+  const { data: tickets, error: tErr } = await sb.from('tickets').select('id').eq('batch_id', l.batch_id);
+  if (tErr) throw tErr;
+  if (!tickets?.length) return json({ error: 'no_tickets', message: 'В наборе нет билетов.' }, 422);
+  const ticket = pickVariant(tickets as Array<{ id: string }>);
+  const tgName = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ').slice(0, 128) || null;
+  // Одна попытка на аккаунт: при гонке двух start вставка второй ничего не делает, обе читают одну строку
+  const { error } = await sb.from('exam_attempts').upsert({
+    code: l.code, tg_user_id: tgUser.id, tg_username: tgUser.username ?? null, tg_name: tgName, student_name: name,
+    ticket_id: ticket.id, started_at: now.toISOString(), deadline_at: new Date(now.getTime() + l.duration_min * 60_000).toISOString(),
+    lang: examLang(body.lang), platform: cleanPlatform(body.platform),
+  }, { onConflict: 'code,tg_user_id', ignoreDuplicates: true });
+  if (error) throw error;
+  const a = await readAttempt(l.code, tgUser.id);
+  if (!a) return json({ error: 'start_failed', message: 'Не удалось начать билет. Попробуйте ещё раз.' }, 500);
+  if (stateOf(a, l, now) === 'running') {
+    const refused = await deviceGate(l, a, 'start', body);
+    if (refused) return refused;
+  }
+  return json(await studentView(l, a, now, cache, tgUser.id));
 }
 
 /** Сколько сообщений об ошибках ученик может оставить по одному запуску */
@@ -745,6 +878,8 @@ async function teacherAction(action: string, body: any, userId: string): Promise
     case 'review_send': {
       // Пока ссылка открыта, разбор (с верными ответами) переслали бы тем, кто ещё пишет
       if (linkOpen(l, now)) return json({ error: 'Сначала закройте запуск: иначе ответы увидят те, кто ещё проходит билет.' }, 409);
+      // Домашка: разбор уходит сам вместе с итогами (releaseHomework); повторная рассылка — только после неё
+      if (hwPending(l)) return json({ error: 'Итоги домашки ещё не выданы: разбор уйдёт ученикам сам.' }, 409);
       // Двойной щелчок или повтор запроса: вторая рассылка сразу после первой не нужна (409, клиент покажет это спокойно)
       if (reviewJustSent(l.review_sent_at, now)) return json({ error: 'Разбор только что отправлен.' }, 409);
       const { data, error } = await sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', code)
@@ -776,7 +911,7 @@ async function teacherAction(action: string, body: any, userId: string): Promise
       const chat = await teacherChat(userId);
       if (!chat) return json({ error: NOT_LINKED }, 400);
       if (!linkOpen(l, now)) return json({ error: 'Запуск уже закрыт.' }, 409);
-      if (phaseOf(l, now) === 'ended') return json({ error: 'Время билета уже закончилось.' }, 409);
+      if (linkOver(l, now)) return json({ error: isHw(l) ? 'Срок домашки уже закончился.' : 'Время билета уже закончилось.' }, 409);
       const bot = await botName();
       if (!bot) return json({ error: 'Не удалось получить имя бота. Попробуйте ещё раз.' }, 502);
       const url = `https://t.me/${bot}?start=exam_${code}`;
@@ -786,9 +921,11 @@ async function teacherAction(action: string, body: any, userId: string): Promise
     }
 
     case 'invite_send': {
-      // Ссылка этого запуска — ученикам своего прошлого запуска (всем или выбранным). Чужой прошлый запуск — как несуществующий
       if (!linkOpen(l, now)) return json({ error: 'Запуск уже закрыт.' }, 409);
-      if (phaseOf(l, now) === 'ended') return json({ error: 'Время билета уже закончилось.' }, 409);
+      if (linkOver(l, now)) return json({ error: isHw(l) ? 'Срок домашки уже закончился.' : 'Время билета уже закончилось.' }, 409);
+      if (Array.isArray(body.tgIds)) return await inviteByIds(l, body.tgIds, title);
+      // Прежний вид запроса (страница сайта до «Домашки»): ученики одного своего прошлого запуска.
+      // Ссылка этого запуска — ученикам своего прошлого запуска (всем или выбранным). Чужой прошлый запуск — как несуществующий
       const fromCode = typeof body.from === 'string' ? body.from.trim().toUpperCase() : '';
       const from = CODE_RE.test(fromCode) && fromCode !== code ? await loadLink(fromCode) : null;
       // allowed выше уже проверил права на этот запуск; прошлый должен принадлежать тому же автору
@@ -815,17 +952,197 @@ async function teacherAction(action: string, body: any, userId: string): Promise
       if (!chat) return json({ error: NOT_LINKED }, 400);
       const { data, error } = await sb.from('exam_attempts').select('finished_at, score, max_score').eq('code', code).limit(1000);
       if (error) throw error;
+      // Домашка: итог преподавателю уходит вместе с итогами ученикам (releaseHomework) — второй раз не шлём
+      if (isHw(l)) {
+        const sum = closedSummary((data ?? []) as any[], l.opens_at);
+        return json({ ok: true, finished: sum.finished, started: sum.started, skipped: true });
+      }
       // Закрытые в ожидании (вопросов не видели, ноль) — не «сдали» и не в среднем: то же правило, что inSession
       const sum = closedSummary((data ?? []) as any[], l.session_start_at);
       const ok = await sendText(chat, [`🏁 <b>Итог: ${title}</b>`, ...sum.lines].join('\n'));
       return ok ? json({ ok: true, finished: sum.finished, started: sum.started }) : json({ error: 'Бот не смог написать вам: откройте бота в Telegram и нажмите «Start».' }, 502);
     }
+
+    case 'homework_release': {
+      // После «Закрыть досрочно» (exam_link_close) — итоги сразу, не дожидаясь расписания. Повтор безопасен
+      if (!isHw(l)) return json({ error: 'Это не домашка.' }, 400);
+      return json({ ok: true, released: await releaseHomework(l, new Date(), cache) });
+    }
   }
   return json({ error: 'Неизвестное действие' }, 400);
 }
 
-const STUDENT_ACTIONS = new Set(['open', 'start', 'save', 'focus', 'ping', 'copy', 'advance', 'submit', 'review', 'report']);
-const TEACHER_ACTIONS = new Set(['review_send', 'link_send', 'invite_send', 'notify_closed']);
+/** Сделать задержку между сообщениями: не чаще ~25 в секунду */
+const SEND_GAP_MS = 40;
+const TG_ID_RE = /^\d{1,20}$/;
+
+/**
+ * Приглашение по списку прошлых учеников (RPC exam_past_students на сайте): каждый tgId должен быть в попытках
+ * запусков автора этого запуска (иначе пропускается), не больше INVITE_MAX. Имя и язык — из последней попытки.
+ * Пишет exam_invites (source = 'invited'; записавшийся сам становится приглашённым, его имя и язык остаются).
+ */
+async function inviteByIds(l: Link, raw: unknown[], title: string): Promise<Response> {
+  const ids = [...new Set(raw.filter((x): x is string | number => (typeof x === 'string' || typeof x === 'number') && TG_ID_RE.test(String(x))).map(String))];
+  if (!ids.length) return json({ error: 'Некого приглашать: выберите учеников.' }, 400);
+  if (ids.length > INVITE_MAX) return json({ error: `Не больше ${INVITE_MAX} учеников за раз.` }, 400);
+  const { data, error } = await sb.from('exam_attempts')
+    .select('tg_user_id, student_name, lang, started_at, link:exam_links!inner(created_by)')
+    .eq('link.created_by', l.created_by).in('tg_user_id', ids).order('started_at', { ascending: false }).limit(5000);
+  if (error) throw error;
+  const last = new Map<string, { student_name: string; lang: string | null }>();
+  for (const r of (data ?? []) as Array<{ tg_user_id: number | string; student_name: string; lang: string | null }>) {
+    const k = String(r.tg_user_id);
+    if (!last.has(k)) last.set(k, r); // по started_at убыванию: первая — самая свежая
+  }
+  const targets = ids.filter((id) => last.has(id));
+  if (!targets.length) return json({ error: 'Некого приглашать: выберите учеников.' }, 400);
+  const bot = await botName();
+  if (!bot) return json({ error: 'Не удалось получить имя бота. Попробуйте ещё раз.' }, 502);
+  const rows = targets.map((id) => ({ code: l.code, tg_user_id: id, student_name: last.get(id)!.student_name, lang: examLang(last.get(id)!.lang), source: 'invited' }));
+  const { error: iErr } = await sb.from('exam_invites').upsert(rows, { onConflict: 'code,tg_user_id', ignoreDuplicates: true });
+  if (iErr) throw iErr;
+  const { error: uErr } = await sb.from('exam_invites').update({ source: 'invited' }).eq('code', l.code).in('tg_user_id', targets);
+  if (uErr) throw uErr;
+  const url = `https://t.me/${bot}?start=exam_${l.code}`;
+  const p = hwParams(l, title);
+  let sent = 0, failed = 0;
+  for (const id of targets) {
+    const lang = examLang(last.get(id)!.lang);
+    const text = isHw(l) ? homeworkInviteText(lang, p) : inviteText(title, lang);
+    // Личный чат с ботом: его id совпадает с id пользователя Telegram (ученик уже нажимал «Start» раньше)
+    if (await sendText(Number(id), text, { inline_keyboard: [[{ text: LINK_SEND_BUTTON, url }]] })) sent++; else failed++;
+    await sleep(SEND_GAP_MS);
+  }
+  return json({ sent, failed });
+}
+
+/** Параметры текстов домашки: предмет набора (нет — название), срок и минуты */
+const hwParams = (l: Link, title: string) => ({
+  subject: l.batch?.subject?.name ? tgPlain(l.batch.subject.name) : title,
+  opensAt: isoOf(l.opens_at), startsUntil: isoOf(l.starts_until), minutes: l.duration_min,
+});
+
+/** Итоги не выдаются раньше чем через столько после конца срока: start, прошедший проверку срока в последний миг, успевает записать попытку */
+const RELEASE_GRACE_MS = 15_000;
+
+/**
+ * Выдать итоги домашки — ровно один раз, даже при одновременных тике и homework_release.
+ * 1) Пора ли (releaseDue по свежим попыткам). 2) Досдать попытки с прошедшим сроком (finalize, повтор безопасен).
+ * 3) Атомарно занять выдачу: results_sent_at и review_sent_at ставятся только там, где results_sent_at пуст и запуск
+ *    закрыт или его starts_until (в базе — уже, может быть, продлённый) прошёл; строки нет — выдал другой вызов.
+ * 4) Каждому сдавшему — итог и разбор (как review_send), преподавателю — итог (как notify_closed).
+ */
+async function releaseHomework(l: Link, now: Date, cache: QCache): Promise<boolean> {
+  if (!isHw(l) || l.results_sent_at) return false;
+  if (!l.closed_at && now.getTime() < ms(l.starts_until) + RELEASE_GRACE_MS) return false;
+  await finishExpired(l, now, cache);
+  const { data: rows, error } = await sb.from('exam_attempts').select(ATTEMPT_COLS).eq('code', l.code).limit(1000);
+  if (error) throw error;
+  if (!releaseDue({ starts_until: l.starts_until ?? '', closed_at: l.closed_at, results_sent_at: l.results_sent_at }, (rows ?? []) as Attempt[], now)) return false;
+  const nowIso = now.toISOString();
+  const { data: claimed, error: cErr } = await sb.from('exam_links')
+    .update({ results_sent_at: nowIso, review_sent_at: nowIso })
+    .eq('code', l.code).eq('mode', 'homework').is('results_sent_at', null)
+    .or(`closed_at.not.is.null,starts_until.lte."${nowIso}"`)
+    .select('code').maybeSingle();
+  if (cErr) throw cErr;
+  if (!claimed) return false;
+  const rel: Link = { ...l, results_sent_at: nowIso, review_sent_at: nowIso };
+  const title = tgPlain(l.batch?.title || 'Билет');
+  const subject = hwParams(l, title).subject;
+  let first = true;
+  const all: Attempt[] = [];
+  for (let a of (rows ?? []) as Attempt[]) {
+    try {
+      if (!a.finished_at || a.score == null) a = await finalize(a, cache); // занятая выдача — сдать всё, что ещё не сдано
+    } catch (e) {
+      await logServerError(sb, 'tg-exam', 'releaseHomework finalize', e);
+    }
+    all.push(a);
+    if (!a.finished_at) continue;
+    const lang = langOf(a);
+    const button = { inline_keyboard: [[{ text: reviewButtonText(lang), web_app: { url: `${EXAM_URL}?c=${l.code}&review=1` } }]] };
+    try {
+      const questions = await ticketQuestions(a.ticket_id, cache);
+      const head = homeworkResultText(lang, { subject, score: a.score ?? 0, max: a.max_score ?? 0 });
+      const parts = chunkLines([head, ...reviewLines(questions, (a.answers ?? {}) as ExamAnswers, lang, a.id)]);
+      let ok = true;
+      for (let i = 0; i < parts.length && ok; i++) {
+        if (!first) await sleep(SEND_GAP_MS);
+        first = false;
+        ok = await sendText(Number(a.tg_user_id), parts[i], i === parts.length - 1 ? button : undefined);
+      }
+    } catch (e) {
+      await logServerError(sb, 'tg-exam', 'releaseHomework send', e);
+    }
+  }
+  const chat = await teacherChat(l.created_by);
+  if (chat) {
+    const sum = closedSummary(all, rel.opens_at);
+    await sendText(chat, [`🏁 <b>Итог домашки: ${title}</b>`, ...sum.lines].join('\n'));
+  }
+  return true;
+}
+
+/** Напоминание (open / close) тем, кто записан или приглашён и ещё не начал; отметка remind_*_at занимается атомарно */
+async function remindHomework(l: Link, kind: 'open' | 'close', now: Date): Promise<boolean> {
+  const col = kind === 'open' ? 'remind_open_at' : 'remind_close_at';
+  const { data: claimed, error } = await sb.from('exam_links').update({ [col]: now.toISOString() })
+    .eq('code', l.code).eq('mode', 'homework').is(col, null).is('results_sent_at', null).is('closed_at', null)
+    .select('code').maybeSingle();
+  if (error) throw error;
+  if (!claimed) return false;
+  const [inv, att] = await Promise.all([
+    sb.from('exam_invites').select('tg_user_id, lang').eq('code', l.code).limit(1000),
+    sb.from('exam_attempts').select('tg_user_id').eq('code', l.code).limit(1000),
+  ]);
+  if (inv.error) throw inv.error;
+  if (att.error) throw att.error;
+  const invites = (inv.data ?? []) as Array<{ tg_user_id: number | string; lang: string | null }>;
+  const targets = reminderTargets(invites, (att.data ?? []) as Array<{ tg_user_id: number | string }>);
+  if (!targets.length) return true;
+  const bot = await botName();
+  if (!bot) return true; // отметка уже стоит: без имени бота ссылку не собрать, напоминание пропускаем
+  const url = `https://t.me/${bot}?start=exam_${l.code}`;
+  const p = hwParams(l, tgPlain(l.batch?.title || 'Билет'));
+  const langOf2 = new Map(invites.map((i) => [String(i.tg_user_id), examLang(i.lang)]));
+  for (const id of targets) {
+    await sendText(Number(id), homeworkReminderText(langOf2.get(id) ?? 'ru', kind, p), { inline_keyboard: [[{ text: LINK_SEND_BUTTON, url }]] });
+    await sleep(SEND_GAP_MS);
+  }
+  return true;
+}
+
+/**
+ * Расписание (pg_cron раз в минуту, пока есть домашка с невыданными итогами): по каждой — напоминание, если пора
+ * (reminderDue), затем выдача итогов, если пора (releaseHomework). Сбой одной домашки не мешает остальным.
+ */
+async function homeworkTick(): Promise<Response> {
+  const now = new Date();
+  const { data, error } = await sb.from('exam_links').select(LINK_COLS).eq('mode', 'homework').is('results_sent_at', null)
+    .lte('opens_at', new Date(now.getTime() + 60_000).toISOString()).order('opens_at').limit(200);
+  if (error) throw error;
+  let reminded = 0, released = 0;
+  for (const l of (data ?? []) as unknown as Link[]) {
+    try {
+      if (!l.closed_at) {
+        const kind = reminderDue({
+          created_at: l.created_at, opens_at: l.opens_at ?? '', starts_until: l.starts_until ?? '',
+          remind_open_at: l.remind_open_at, remind_close_at: l.remind_close_at,
+        }, now);
+        if (kind && await remindHomework(l, kind, now)) reminded++;
+      }
+      if (await releaseHomework(l, now, new Map())) released++;
+    } catch (e) {
+      console.error('tg-exam homework_tick', l.code, e instanceof Error ? e.message : (e as any)?.message ?? e);
+      await logServerError(sb, 'tg-exam', 'homework_tick', e);
+    }
+  }
+  return json({ ok: true, reminded, released });
+}
+
+const STUDENT_ACTIONS = new Set(['open', 'start', 'register', 'save', 'focus', 'ping', 'copy', 'advance', 'submit', 'review', 'report']);
+const TEACHER_ACTIONS = new Set(['review_send', 'link_send', 'invite_send', 'notify_closed', 'homework_release']);
 
 async function handle(req: Request): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'Метод не поддерживается' }, 405);
@@ -837,6 +1154,16 @@ async function handle(req: Request): Promise<Response> {
     try { body = JSON.parse(raw || '{}'); } catch { /* пустое тело */ }
     if (!body || typeof body !== 'object' || Array.isArray(body)) body = {};
     const action = typeof body.action === 'string' ? body.action : '';
+
+    if (action === 'homework_tick') {
+      // Только расписание (pg_cron): заголовок x-cron-secret = RELEASE_NOTIFY_SECRET
+      if (!cronAuthorized(req.headers.get('x-cron-secret'), CRON_SECRET)) {
+        if (!CRON_SECRET) console.error('RELEASE_NOTIFY_SECRET is not set');
+        await logSecurityEvent(sb, { kind: 'bad_cron_secret', fn: 'tg-exam', ip: clientIp(req), details: { action } });
+        return json({ error: 'forbidden' }, 403);
+      }
+      return await homeworkTick();
+    }
 
     if (STUDENT_ACTIONS.has(action)) {
       // подпись Telegram: в теле (`initData`, запрос без CORS-предпроверки) или в заголовке X-Tg-Init-Data
