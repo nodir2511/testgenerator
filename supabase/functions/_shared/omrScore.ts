@@ -8,7 +8,7 @@ export interface Composition { test: number; matching: number; open: number }
 export const BLANKS: Array<{ layouts: string[]; comp: Composition; label: string }> = [
   { layouts: ['chem', 'phys'], comp: { test: 18, matching: 2, open: 7 }, label: 'Химия / Физика / Математика (27 заданий)' },
   { layouts: ['bio', 'taj', 'bioday'], comp: { test: 20, matching: 4, open: 2 }, label: 'Биология / Таджикский язык / История / Право / Английский язык (26 заданий)' },
-  { layouts: ['chemphys'], comp: { test: 8, matching: 2, open: 2 }, label: 'Химия / Физика (12 заданий)' },
+  { layouts: ['chemphys'], comp: { test: 8, matching: 2, open: 2 }, label: 'Химия / Физика / Математика (12 заданий)' },
 ];
 
 export const POINTS = { test: 1, matchingRow: 1, open: 2 } as const;

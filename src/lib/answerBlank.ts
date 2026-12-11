@@ -21,7 +21,7 @@ export function answerBlankFor(subjectName: string, comp: Composition | null): {
   const kind = keyKindOf(subjectName);
   const { test, matching, open } = comp;
   const n = test + matching + open;
-  if (test === 8 && matching === 2 && open === 2) return kind === 'chem' || kind === 'phys' ? { file: 'chemphys-12', label: `${n} заданий` } : null;
+  if (test === 8 && matching === 2 && open === 2) return kind === 'chem' || kind === 'phys' || kind === 'math' ? { file: 'chemphys-12', label: `${n} заданий` } : null;
   if (test === 18 && matching === 2 && open === 7) {
     if (kind === 'chem') return { file: 'chem-27', label: `${n} заданий` };
     if (kind === 'phys') return { file: 'phys-27', label: `${n} заданий` };

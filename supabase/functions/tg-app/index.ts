@@ -123,7 +123,7 @@ function parseGenerate(b: any, limits: Limits): { error: string } | { subjectId:
 const BLANK_FILES: Record<string, string> = {
   'chem-27': 'Бланк химия 27', 'phys-27': 'Бланк физика 27', 'math-27': 'Бланк математика 27',
   'bio-26': 'Бланк биология 26', 'bioday-26': 'Бланк биология ежедневный', 'taj-26': 'Бланк таджикский язык 26', 'hist-26': 'Бланк история 26',
-  'law-26': 'Бланк право 26', 'eng-26': 'Бланк английский язык 26', 'chemphys-12': 'Бланк химия-физика 12',
+  'law-26': 'Бланк право 26', 'eng-26': 'Бланк английский язык 26', 'chemphys-12': 'Бланк химия-физика-математика 12',
 };
 const BLANKS_URL = 'https://raw.githubusercontent.com/nodir2511/testgenerator/main/public/blanks';
 

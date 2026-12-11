@@ -26,7 +26,7 @@ const BLANK_FILES: Array<{ file: string; name: string; hint: string }> = [
   { file: 'hist-26', name: 'История', hint: '26 заданий' },
   { file: 'law-26', name: 'Право', hint: '26 заданий' },
   { file: 'eng-26', name: 'Английский язык', hint: '26 заданий' },
-  { file: 'chemphys-12', name: 'Химия / физика', hint: '12 заданий' },
+  { file: 'chemphys-12', name: 'Химия / физика / математика', hint: '12 заданий' },
 ];
 
 // Проверка бланков по фото — отдельный кусок кода, грузится только при открытии раздела

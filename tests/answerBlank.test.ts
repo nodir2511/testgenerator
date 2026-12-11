@@ -20,6 +20,7 @@ describe('бланк ответов к набору', () => {
     expect(answerBlankFor('Математика', { test: 18, matching: 2, open: 7 })?.file).toBe('math-27');
     expect(answerBlankFor('Физика', { test: 18, matching: 2, open: 7 })?.file).toBe('phys-27');
     expect(answerBlankFor('Физика', { test: 8, matching: 2, open: 2 })?.file).toBe('chemphys-12');
+    expect(answerBlankFor('Математика', { test: 8, matching: 2, open: 2 })?.file).toBe('chemphys-12');
     expect(answerBlankFor('Биология', { test: 20, matching: 4, open: 2 })?.file).toBe('bio-26');
     expect(answerBlankFor('Забони англисӣ', { test: 20, matching: 4, open: 2 })?.file).toBe('eng-26');
     expect(answerBlankFor('Забони тоҷикӣ', { test: 20, matching: 4, open: 2 })?.file).toBe('taj-26');
