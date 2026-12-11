@@ -101,7 +101,8 @@ export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api:
       </>
     );
   }
-  crumbs.push(GROUP_LABEL[group.kind]);
+  // Одна группа у предмета (как у математики) — её название нигде не показываем
+  if (subject.groups.length > 1) crumbs.push(GROUP_LABEL[group.kind]);
   const kindPart = subject.groups.length === 1 ? {} : { kind: path.kind };
 
   // Время группы (только у интенсивов с несколькими группами): единственный вариант пропускается
@@ -150,7 +151,7 @@ export function DailyCatalog({ api, path = {}, onPath, onOpen, onError }: { api:
       <p className="ck-p">{crumbs.join(' · ')}</p>
       <div className="ck-list">
         {section.tests.map((t) => (
-          <button key={t.id} className="ck-item" onClick={() => onOpen(t.id, { kind: group.kind, ...(slot.slot ? { slot: slot.slot } : {}), section: section.name })}>
+          <button key={t.id} className="ck-item" onClick={() => onOpen(t.id, { ...(subject.groups.length > 1 ? { kind: group.kind } : {}), ...(slot.slot ? { slot: slot.slot } : {}), section: section.name })}>
             <span className="tg-grow">{t.title}<span className="ck-sub">{count(t.comp.test + t.comp.matching + t.comp.open, 'задание', 'задания', 'заданий')}</span></span>
             <ChevronRight size={18} className="tg-chev" aria-hidden="true" />
           </button>
@@ -204,7 +205,7 @@ export function DailyTest({ api, testId, meta, onCheck, onEditKey, onOpenSession
     title: key.title, comp: key.comp, layouts: key.layouts, keys: key.keys, canEdit: key.canEdit, subjectId: key.subjectId,
   });
   const tasks = count(key.comp.test + key.comp.matching + key.comp.open, 'задание', 'задания', 'заданий');
-  const subtitle = (meta?.kind ? [GROUP_LABEL[meta.kind], meta.slot, meta.section, tasks] : [key.subject, tasks]).filter(Boolean).join(' · ');
+  const subtitle = (meta?.section ? [meta.kind && GROUP_LABEL[meta.kind], meta.slot, meta.section, tasks] : [key.subject, tasks]).filter(Boolean).join(' · ');
 
   async function send() {
     if (!pick || sending) return;

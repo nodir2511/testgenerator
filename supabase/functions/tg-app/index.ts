@@ -422,7 +422,9 @@ async function handle(req: Request): Promise<Response> {
           ticketNumber: variant,
           questions: list.sort((a: any, b: any) => a.position - b.position).map((i: any) => ({ question_snapshot: i.snapshot })),
         }));
-        const group = d.test.group_kind === 'intensive' ? 'Интенсив' : 'Стандарт';
+        // Название группы — только если у предмета есть и интенсив, и стандарт
+        const { data: kinds } = await sb.from('daily_tests').select('group_kind').eq('subject_id', d.test.subject_id).eq('is_active', true).neq('group_kind', d.test.group_kind).limit(1);
+        const group = kinds?.length ? (d.test.group_kind === 'intensive' ? 'Интенсив' : 'Стандарт') : null;
         const { data: gotLock } = await sb.rpc('acquire_generation_lock', { p_user: user.id, p_ttl_seconds: 180 });
         if (gotLock === false) return json({ error: 'Предыдущая генерация ещё выполняется. Подождите минуту.' }, 429);
         try {
