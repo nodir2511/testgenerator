@@ -5,6 +5,7 @@
 
 import { PASSAGE_SIZE, toSnapshot, usageOf, type Settings } from '../../supabase/functions/_shared/ticketing';
 import { CHEM_CONFIG, type NctConfig, type NctSection } from '../../supabase/functions/_shared/nct';
+import { familyOf, isCalcTest, allowedInKind, MAX_CALC_TESTS } from '../../supabase/functions/_shared/nctRules';
 
 export type QType = 'test' | 'matching' | 'open';
 export const TYPE_ORDER: QType[] = ['test', 'matching', 'open'];
@@ -305,7 +306,7 @@ export function nctTieredCandidates(
  * той же чётности — пары: их не трогаем здесь (изменения повторит mirrorChanges). Вариант без подходящего вопроса — в missing.
  */
 export function sameTypeElsewhere(
-  slots: Slot[], slot: Slot, chosen: PoolQ, pool: PoolQ[], scope: Set<string> | null, links: Map<string, Set<string>>, permuted = false,
+  slots: Slot[], slot: Slot, chosen: PoolQ, pool: PoolQ[], scope: Set<string> | null, links: Map<string, Set<string>>, permuted = false, strict = false,
 ): { changes: PlanChange[]; missing: number[] } {
   const type = chosen.nct_type;
   // тип сверяется всегда: даже если выбран вопрос того же типа, другие варианты с иным типом на этом месте выравниваются
@@ -334,12 +335,44 @@ export function sameTypeElsewhere(
     if (permuted) { if (done.has(parity(t.ticketNumber))) continue; done.add(parity(t.ticketNumber)); }
     if (t.nctType === type) continue;
     const others = slots.filter((x) => x.ticketId === t.ticketId && x.tqId !== t.tqId && x.questionId).map((x) => x.questionId!);
-    const pick = ordered.find((q) => !used.has(q.id) && !clashes(q.id, others, links));
+    // строгие правила (химия): вариант получает этот тип, только если он не повторяет остальной билет
+    const allowed = strict ? strictCandidates(ordered, slots, t, links, scope) : null;
+    const pick = allowed
+      ? allowed.cands.find((q) => !used.has(q.id))
+      : ordered.find((q) => !used.has(q.id) && !clashes(q.id, others, links));
     if (!pick) { missing.push(t.ticketNumber); continue; }
     used.add(pick.id);
     changes.push({ slot: t, question: pick });
   }
   return { changes, missing };
+}
+
+// ---------- Замена по строгим правилам (химия) ----------
+
+/**
+ * Кандидаты на место билета НЦТ химии с учётом всего остального билета: тип решения в нём не повторяется, тема — только
+ * если других нет (repeatsTopic), в открытые и соответствия не идут лёгкие, расчётных тестов не больше двух,
+ * берутся только темы, выбранные при создании набора (scope). Сначала тот же тип, что стоял на месте, затем близкие,
+ * затем прочие; внутри — той же сложности и реже бравшиеся. slots — все вопросы набора.
+ */
+export function strictCandidates(
+  pool: PoolQ[], slots: Slot[], slot: Slot, links: Map<string, Set<string>>, scope: Set<string> | null, cfg: NctConfig = CHEM_CONFIG,
+): { cands: PoolQ[]; repeatsTopic: boolean } {
+  const used = new Set(slots.map((s) => s.questionId).filter((x): x is string => !!x));
+  const rest = slots.filter((s) => s.ticketId === slot.ticketId && s.tqId !== slot.tqId && s.questionId);
+  const others = rest.map((s) => s.questionId!);
+  const families = new Set(rest.map((s) => familyOf(s.nctType)).filter(Boolean));
+  const topics = new Set(rest.map((s) => s.topicId));
+  const noCalc = slot.type === 'test' && rest.filter((s) => s.type === 'test' && isCalcTest(s.nctType)).length >= MAX_CALC_TESTS;
+  const fits = pool.filter((q) => q.type === slot.type && !!q.nct_type && !q.passage_id && !used.has(q.id)
+    && (!scope || scope.has(q.topic_id)) && sectionOfPoolQ(q, cfg) !== null && allowedInKind(q)
+    && !families.has(familyOf(q.nct_type)) && !(noCalc && isCalcTest(q.nct_type)) && !clashes(q.id, others, links));
+  const fresh = fits.filter((q) => !topics.has(q.topic_id));
+  const list = fresh.length ? fresh : fits;
+  const near = new Set(slot.nctType ? cfg.related?.[slot.nctType] ?? [] : []);
+  const rank = (q: PoolQ) => (q.nct_type === slot.nctType ? 0 : near.has(q.nct_type!) ? 1 : 2) * 10
+    + (slot.nctDifficulty && q.nct_difficulty !== slot.nctDifficulty ? 1 : 0);
+  return { cands: rankFresh(list).sort((a, b) => rank(a) - rank(b)), repeatsTopic: !fresh.length && !!fits.length };
 }
 
 // ---------- Убрать тему из набора ----------
@@ -504,7 +537,24 @@ export function planNctTopicRemoval(
   const usable = pool.filter((q) => q.topic_id !== removedTopicId && count.has(q.topic_id));
   const ord = (t: string) => { const i = topicOrder.indexOf(t); return i < 0 ? 1e9 : i; };
 
+  // строгие правила (химия): каждая замена проверяется по билету с уже сделанными заменами
+  const now = slots.map((s) => (s.topicId === removedTopicId ? { ...s, questionId: null, topicId: null, nctType: null } : s));
   for (const slot of [...targets].sort((a, b) => a.ticketNumber - b.ticketNumber || a.orderIndex - b.orderIndex)) {
+    if (cfg.strict) {
+      const i = now.findIndex((s) => s.tqId === slot.tqId);
+      const free = usable.filter((q) => !used.has(q.id));
+      const { cands } = strictCandidates(free, now, { ...now[i], nctType: slot.nctType, nctDifficulty: slot.nctDifficulty }, links, null, cfg);
+      // тот же тип на месте важнее, чем равномерность тем; среди равных — тема, где в билетах меньше вопросов
+      const sameType = cands.filter((q) => q.nct_type === slot.nctType);
+      const best = [...(sameType.length ? sameType : cands)].sort((a, b) => (count.get(a.topic_id)! - count.get(b.topic_id)!) || (ord(a.topic_id) - ord(b.topic_id)))[0];
+      if (!best) { plan.changes.push({ slot, question: null }); plan.missing[slot.type]++; continue; }
+      used.add(best.id);
+      now[i] = { ...now[i], questionId: best.id, topicId: best.topic_id, nctType: best.nct_type ?? null };
+      count.set(best.topic_id, count.get(best.topic_id)! + 1);
+      plan.fromTopic[best.topic_id] = (plan.fromTopic[best.topic_id] ?? 0) + 1;
+      plan.changes.push({ slot, question: best });
+      continue;
+    }
     const info: NctSlotInfo = { section: slot.topicId ? cfg.refineSection(sectionOf(slot.topicId), slot.nctType) : null, nctType: slot.nctType ?? null, isNct: isNctSource(slot.sourceId), difficulty: slot.nctDifficulty ?? null };
     const others = inTicket.get(slot.ticketId) ?? new Set<string>();
     const types = typesIn.get(slot.ticketId) ?? new Set<string>();

@@ -5,6 +5,7 @@
 import { pickParallel, separateLinked, passageBlocks, pickBlocks, PASSAGE_SIZE, type ChapterTotals, type PickedTickets, type Rnd } from './ticketing';
 import { NCT_SLOT_TYPES } from './nctSlots';
 import { CHEM_RELATED } from './nctRelated';
+import { familyOf, isCalcTest, allowedInKind, MAX_CALC_TESTS } from './nctRules';
 
 /** Ключ раздела экзамена: у химии 'basic' | 'atom' | 'solutions' | 'elements' | 'organic', у права 'state' | 'rights' | 'intl' */
 export type NctSection = string;
@@ -16,6 +17,8 @@ type Kind = 'test' | 'matching' | 'open';
  */
 export interface NctConfig {
   key: string;
+  /** строгие правила химии (nctRules): тип решения не повторяется, темы — только если других нет, открытые без лёгких, расчётных тестов не больше двух, уровни равномерно */
+  strict?: boolean;
   /** разделы по порядку блоков в билете; share — доля баллов, % */
   sections: Array<{ key: string; name: string; share: number }>;
   composition: { test: number; matching: number; open: number; points: number };
@@ -292,8 +295,8 @@ export const NCT_BANNED = new Set([
 /** Доли сложности (в процентах, сумма 100) для тестов и соответствий билета НЦТ */
 export interface NctDifficultyShares { easy: number; medium: number; hard: number }
 export const NCT_DEFAULT_DIFFICULTY: NctDifficultyShares = { easy: 50, medium: 40, hard: 10 };
-/** Открытые задачи — всегда столько лёгких, средних и сложных (из 7) */
-export const NCT_OPEN_DIFFICULTY: [number, number, number] = [2, 3, 2];
+/** Открытые задачи — всегда столько лёгких, средних и сложных (из 7): лёгкие идут только в тесты */
+export const NCT_OPEN_DIFFICULTY: [number, number, number] = [0, 4, 3];
 
 /** Раскладывает count мест по сложности 1/2/3 по долям (метод наибольших остатков) и перемешивает */
 export function difficultyTargets(count: number, shares: NctDifficultyShares, rnd: Rnd = Math.random): number[] {
@@ -395,6 +398,8 @@ export function pickNct(pool: any[], ticketCount: number, rnd: Rnd = Math.random
   const empty = () => Array.from({ length: T }, () => [] as any[]);
   const tests = empty(), matching = empty(), open = empty();
   if (!plan) return { kinds: [tests, matching, open], ticketCount: T, plan: {}, sections: present, notes: [...notes, 'В выбранных темах нет тестов из разделов НЦТ'] };
+
+  if (cfg.strict) return pickStrict([...bySection.values()].flat(), plan, present, T, rnd, difficulty, cfg, notes);
 
   const usedIds = new Set<string>();
   const usedTypes = new Map<string, number>(); // тип → сколько раз уже взят в билет
@@ -573,6 +578,167 @@ export function pickNct(pool: any[], ticketCount: number, rnd: Rnd = Math.random
 }
 
 /**
+ * Подбор по строгим правилам (химия). Места берутся из плана разделов; на каждое — метка типа, приёма которой в билете
+ * ещё не было, и по одному заданию этой метки на вариант. Порядок уступок, когда в разделе выбрать нечего: задание
+ * из другого раздела (тем же видом) → уровень сверх равной доли → повтор темы → задание без метки. Приём решения,
+ * запрет лёгких в открытых и соответствиях и предел расчётных тестов не уступаются никогда.
+ */
+function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number, rnd: Rnd, difficulty: NctDifficultyShares | null, cfg: NctConfig, notes: string[]): NctPicked {
+  const kindName: Record<Kind, string> = { test: 'тест', matching: 'соответствие', open: 'открытый' };
+  const sectionOf = new Map(pool.map((q) => [q.id, sectionOfQuestion(q, cfg)!]));
+  const levels = new Set(pool.map((q) => Number(q.chapter?.order_index)));
+  const places = cfg.composition.test + cfg.composition.matching + cfg.composition.open;
+  // равная доля уровня: при пяти уровнях и 27 заданиях — не больше 7
+  const levelCap = levels.size > 1 ? Math.ceil(places / levels.size) + 1 : places;
+
+  const used = new Set<string>();
+  const families = new Set<string>();
+  const topicUse = Array.from({ length: T }, () => new Map<string, number>());
+  const levelUse = Array.from({ length: T }, () => new Map<number, number>());
+  const inTicket = Array.from({ length: T }, () => new Set<string>());
+  const links = new Map<string, string[]>();
+  for (const q of pool) for (const id of q.linked_ids ?? []) {
+    links.set(q.id, [...(links.get(q.id) ?? []), id]);
+    links.set(id, [...(links.get(id) ?? []), q.id]);
+  }
+  const clashes = (q: any, t: number) => (links.get(q.id) ?? []).some((id) => inTicket[t].has(id));
+  let calcTests = 0;
+  let near = 0, moved = 0, repeatedTopic = 0, untyped = 0, missDiff = 0, nctPoints = 0;
+
+  type Tier = { own: boolean; maxTopic: number; cap: boolean; typed: boolean };
+  const tiers: Tier[] = [];
+  for (const typed of [true, false]) {
+    for (const maxTopic of [1, 2, 99]) {
+      for (const cap of [true, false]) for (const own of [true, false]) tiers.push({ own, maxTopic, cap, typed });
+    }
+  }
+
+  const level = (q: any) => Number(q.chapter?.order_index);
+  const shuffled = <X,>(list: X[]): X[] => {
+    const a = [...list];
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+
+  /** По одному заданию на вариант из списка одной метки; null — на какой-то вариант не хватило */
+  const column = (list: any[], tier: Tier, diff: number | null, wantNct: boolean): any[] | null => {
+    const taken = new Set<string>();
+    const out: any[] = [];
+    for (let t = 0; t < T; t++) {
+      let best: any = null;
+      let bestScore = Infinity;
+      for (const q of list) {
+        if (taken.has(q.id)) continue;
+        const topic = topicUse[t].get(q.topic_id) ?? 0;
+        const lv = levelUse[t].get(level(q)) ?? 0;
+        if (topic >= tier.maxTopic || (tier.cap && lv >= levelCap) || clashes(q, t)) continue;
+        // тема → сложность (неоценённые — после оценённых) → сборник НЦТ → наименее занятый уровень
+        const d = diff === null ? 0 : q.nct_difficulty ? Math.abs(q.nct_difficulty - diff) : 3;
+        const score = topic * 10000 + d * 100 + (Boolean(q.isNct) === wantNct ? 0 : 20) + lv;
+        if (score < bestScore) { bestScore = score; best = q; }
+      }
+      if (!best) return null;
+      taken.add(best.id);
+      out.push(best);
+    }
+    return out;
+  };
+
+  const pickSlot = (section: NctSection, kind: Kind, diff: number | null, wantNct: boolean): any[] | null => {
+    const free = shuffled(pool.filter((q) => q.type === kind && !used.has(q.id) && allowedInKind(q)
+      && !(kind === 'test' && calcTests >= MAX_CALC_TESTS && isCalcTest(q.nct_type))));
+    const weights = typeWeights(section, kind, cfg);
+    for (const tier of tiers) {
+      const byCode = new Map<string, any[]>();
+      for (const q of free) {
+        if (tier.own && sectionOf.get(q.id) !== section) continue;
+        if (tier.typed ? !q.nct_type || families.has(familyOf(q.nct_type)!) : !!q.nct_type) continue;
+        const code = q.nct_type ?? '';
+        if (!byCode.has(code)) byCode.set(code, []);
+        byCode.get(code)!.push(q);
+      }
+      // сначала типы, встречающиеся на этих номерах НЦТ, затем близкие к ним (nctRelated), прочие разрешённые
+      // и в последнюю очередь запрещённые 1-м кругом
+      const related = new Set(Object.keys(weights).flatMap((c) => cfg.related?.[c] ?? []).filter((c) => !weights[c] && !cfg.banned.has(c)));
+      const groups = [
+        [...byCode.keys()].filter((c) => weights[c]),
+        [...byCode.keys()].filter((c) => related.has(c)),
+        [...byCode.keys()].filter((c) => !weights[c] && !related.has(c) && !cfg.banned.has(c)),
+        [...byCode.keys()].filter((c) => !weights[c] && cfg.banned.has(c)),
+      ];
+      for (const group of groups) {
+        let codes = group;
+        while (codes.length) {
+          const w = codes.map((c) => weights[c] ?? 1);
+          let r = rnd() * w.reduce((a, b) => a + b, 0);
+          let i = w.findIndex((x) => (r -= x) < 0);
+          if (i < 0) i = codes.length - 1;
+          const col = column(byCode.get(codes[i])!, tier, diff, wantNct);
+          if (col) {
+            if (!tier.own) moved++;
+            if (related.has(codes[i])) near++;
+            if (col.some((q, t) => topicUse[t].has(q.topic_id))) repeatedTopic++;
+            if (!tier.typed) untyped++;
+            return col;
+          }
+          codes = codes.filter((_, j) => j !== i);
+        }
+      }
+    }
+    return null;
+  };
+
+  const result: Record<Kind, Array<{ section: NctSection; col: any[] }>> = { test: [], matching: [], open: [] };
+  const [, openMedium, openHard] = cfg.openDifficulty;
+  const openShares = { easy: 0, medium: (100 * openMedium) / cfg.composition.open, hard: (100 * openHard) / cfg.composition.open };
+  // открытые и соответствия — первыми: у них меньше всего подходящих заданий
+  for (const kind of ['open', 'matching', 'test'] as Kind[]) {
+    const slots = cfg.sections.flatMap((s) => Array<NctSection>(plan[s.key]?.[kind] ?? 0).fill(s.key));
+    // выбор сложности выключен — доли не задаются (лёгкие в открытые и соответствия всё равно не идут)
+    const shares = !difficulty ? null : kind === 'open' ? openShares
+      : kind === 'matching' ? { easy: 0, medium: difficulty.easy + difficulty.medium, hard: difficulty.hard }
+      : difficulty;
+    const targets = shares ? difficultyTargets(slots.length, shares, rnd) : [];
+    const nctPlaces = new Set(shuffled(slots.map((_, i) => i)).slice(0, cfg.quota[kind]));
+    slots.forEach((section, i) => {
+      const diff = shares ? targets[i] ?? 2 : null;
+      const col = pickSlot(section, kind, diff, nctPlaces.has(i));
+      if (!col) return;
+      col.forEach((q, t) => {
+        used.add(q.id);
+        inTicket[t].add(q.id);
+        topicUse[t].set(q.topic_id, (topicUse[t].get(q.topic_id) ?? 0) + 1);
+        levelUse[t].set(level(q), (levelUse[t].get(level(q)) ?? 0) + 1);
+      });
+      const fam = familyOf(col[0].nct_type);
+      if (fam) families.add(fam);
+      if (kind === 'test' && isCalcTest(col[0].nct_type)) calcTests++;
+      if (diff !== null && col.some((q) => q.nct_difficulty && q.nct_difficulty !== diff)) missDiff++;
+      if (col[0].isNct) nctPoints += cfg.pointsPer[kind];
+      result[kind].push({ section: sectionOf.get(col[0].id)!, col });
+    });
+    if (result[kind].length < slots.length) notes.push(`${kindName[kind]}: набрано ${result[kind].length} из ${slots.length} — не хватило заданий по правилам билета (тип решения, сложность)`);
+  }
+
+  // задания каждого вида идут блоками разделов в порядке НЦТ
+  const order = new Map(cfg.sections.map((s, i) => [s.key, i]));
+  const chosen: NctPlan = {};
+  const kinds = (['test', 'matching', 'open'] as Kind[]).map((kind) => {
+    const list = [...result[kind]].sort((a, b) => order.get(a.section)! - order.get(b.section)!);
+    for (const { section } of list) (chosen[section] ??= { test: 0, matching: 0, open: 0 })[kind]++;
+    return Array.from({ length: T }, (_, t) => list.map((x) => x.col[t]));
+  });
+
+  if (near) notes.push(`Нужного типа задания не нашлось для ${near} мест — взяты близкие типы (например, вывод формулы из неорганики вместо органики)`);
+  if (moved) notes.push(`${moved} мест заняты заданиями из других разделов: в разделе не было нужного типа, которого ещё нет в билете`);
+  if (repeatedTopic) notes.push(`Тем не хватило: ${repeatedTopic} заданий повторяют тему`);
+  if (untyped) notes.push(`Для ${untyped} мест взяты задания без метки типа — проверьте, не повторяют ли они приём решения`);
+  if (missDiff) notes.push(`Нужной сложности не хватило для ${missDiff} заданий — взята ближайшая`);
+  if (nctPoints < cfg.quotaPoints) notes.push(`Из сборника НЦТ набрано ${nctPoints} баллов из ${cfg.quotaPoints} (в выбранных темах мало таких вопросов)`);
+  return { kinds, ticketCount: T, plan: chosen, sections: present, notes };
+}
+
+/**
  * Билет НЦТ с текстами (английский): № 1–8 — текст для чтения целиком, № 9–16 — текст с пропусками целиком (у разных
  * вариантов тексты разные; у параллельных вариантов — тексты одной темы, пока хватает), затем отдельные тесты, соответствия
  * и открытые обычным подбором (pickNct на пуле без вопросов к текстам). Для текстов тип места не выбирается:
@@ -624,6 +790,7 @@ function pickNctText(pool: any[], T: number, rnd: Rnd, difficulty: NctDifficulty
 /** Настройки химии: прежние константы файла */
 export const CHEM_CONFIG: NctConfig = {
   key: 'chemistry',
+  strict: true,
   sections: NCT_SECTIONS.map((k) => ({ key: k, name: NCT_SECTION_NAMES[k], share: NCT_SHARES[k] })),
   composition: NCT_COMPOSITION,
   pointsPer: NCT_POINTS_PER,
@@ -647,40 +814,4 @@ export function describePlan(plan: NctPlan, cfg: NctConfig = CHEM_CONFIG): strin
     const pts = p.test * cfg.pointsPer.test + cfg.pointsPer.matching * p.matching + cfg.pointsPer.open * p.open;
     return `${name} — ${pts} б. (${p.test} тест. + ${p.matching} соотв. + ${p.open} откр.)`;
   }).join('; ');
-}
-
-/** Случайная перестановка длины n; при n > 1 ни один элемент не остаётся на своём месте (беспорядок) */
-function derangement(n: number, rnd: Rnd): number[] {
-  const id = Array.from({ length: n }, (_, i) => i);
-  if (n < 2) return id;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    const p = [...id];
-    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; }
-    if (p.every((v, i) => v !== i)) return p;
-  }
-  return id.map((_, i) => (i + 1) % n); // сдвиг — всегда беспорядок
-}
-
-/**
- * «Переставленные варианты»: picked содержит 2 разных варианта (1 и 2). Возвращает `total` вариантов:
- * варианты 1 и 2 — как есть, вариант 3 — вариант 1 с переставленными заданиями, вариант 4 — вариант 2 и т. д.
- * (нечётные — от 1-го, чётные — от 2-го). Тесты переставляются только среди тестовых мест, соответствия —
- * среди мест соответствий, открытые — среди открытых; каждое задание уходит со своего места.
- * Перестановки одного исходного варианта различаются между собой, пока это возможно.
- */
-export function expandPermuted<T extends PickedTickets>(picked: T, total: number, rnd: Rnd = Math.random): T {
-  if (picked.ticketCount !== 2 || total < 2) return picked;
-  const kinds = picked.kinds.map((byTicket) => byTicket.map((row) => [...row]));
-  const seen = new Map<string, true>();
-  for (let t = 2; t < total; t++) {
-    const base = t % 2;
-    kinds.forEach((byTicket, k) => {
-      const src = picked.kinds[k][base];
-      let perm = derangement(src.length, rnd);
-      for (let a = 0; a < 20 && src.length > 2 && seen.has(`${base}:${k}:${perm.join(',')}`); a++) perm = derangement(src.length, rnd);
-      seen.set(`${base}:${k}:${perm.join(',')}`, true);
-      byTicket.push(perm.map((i) => src[i]));
-    });
-  }
-  return { ...picked, kinds, ticketCount: total } as T;
 }

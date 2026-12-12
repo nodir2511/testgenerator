@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { nctCandidatesFor, buildLinks, planNctTopicRemoval } from '../src/lib/questionSwap';
-import { difficultyTargets, expandPermuted, pickNct, planNct, sectionOfQuestion, sectionOfTopic, sectionOfTopicNumber, sectionPoints, topicNumber } from '../supabase/functions/_shared/nct';
+import { difficultyTargets, pickNct, planNct, sectionOfQuestion, sectionOfTopic, sectionOfTopicNumber, sectionPoints, topicNumber } from '../supabase/functions/_shared/nct';
 
 function rng(seed: number) {
   return () => {
@@ -140,9 +140,8 @@ describe('режим НЦТ', () => {
       const codes = tests[t].map((q: any) => q.nct_type);
       expect(new Set(codes).size).toBe(codes.length);
     }
-    // во всех вариантах место, как правило, имеет один тип (метки соседних вопросов на стыке групп могут отличаться)
-    const same = tests[0].filter((q: any, i: number) => tests[1][i].nct_type === q.nct_type).length;
-    expect(same).toBeGreaterThanOrEqual(14);
+    // во всех вариантах место имеет один тип
+    expect(tests[1].map((q: any) => q.nct_type)).toEqual(tests[0].map((q: any) => q.nct_type));
     const nct = picked.kinds.flat(2).filter((q: any) => q.isNct).length;
     expect(nct).toBeGreaterThan(0);
   });
@@ -233,67 +232,32 @@ describe('сложность в режиме НЦТ', () => {
     expect(cnt(difficultyTargets(18, { easy: 34, medium: 33, hard: 33 }, rng(1))).reduce((a, b) => a + b, 0)).toBe(18);
   });
 
-  it('билет: открытые 2/3/2, тесты по долям, когда вопросов каждой сложности хватает', () => {
+  it('билет: открытые без лёгких (0/4/3), тесты по долям, когда вопросов каждой сложности хватает', () => {
     const p = pool(all49, { test: 6, matching: 6, open: 6 }).map((q, i) => ({ ...q, nct_difficulty: (i % 3) + 1 }));
     for (let seed = 1; seed <= 5; seed++) {
       const r = pickNct(p, 1, rng(seed), undefined, { easy: 50, medium: 30, hard: 20 });
       const cnt = (rows: any[]) => [1, 2, 3].map((d) => rows.filter((q) => q.nct_difficulty === d).length);
-      expect(cnt(r.kinds[2][0])).toEqual([2, 3, 2]);
+      expect(cnt(r.kinds[2][0])).toEqual([0, 4, 3]);
       expect(cnt(r.kinds[0][0])).toEqual([9, 5, 4]);
     }
   });
 
-  it('нужной сложности нет — берутся ближайшие, билет всё равно полный', () => {
+  it('одни лёгкие вопросы: тесты набраны, в открытые и соответствия они не идут', () => {
     const p = pool(all49, { test: 4, matching: 4, open: 4 }).map((q) => ({ ...q, nct_difficulty: 1 }));
+    const r = pickNct(p, 1, rng(3));
+    expect([r.kinds[0][0].length, r.kinds[1][0].length, r.kinds[2][0].length]).toEqual([18, 0, 0]);
+  });
+
+  it('нужной сложности нет — берутся ближайшие, билет всё равно полный', () => {
+    const p = pool(all49, { test: 4, matching: 4, open: 4 }).map((q) => ({ ...q, nct_difficulty: 2 }));
     const r = pickNct(p, 1, rng(3), undefined, { easy: 50, medium: 40, hard: 10 });
     expect(r.kinds[0][0].length + r.kinds[1][0].length + r.kinds[2][0].length).toBe(27);
   });
 
   it('выбор сложности выключен (null): билет полный, без заметки «взята ближайшая»', () => {
-    const p = pool(all49, { test: 4, matching: 4, open: 4 }).map((q) => ({ ...q, nct_difficulty: 1 }));
+    const p = pool(all49, { test: 4, matching: 4, open: 4 }).map((q) => ({ ...q, nct_difficulty: 2 }));
     const r = pickNct(p, 1, rng(3), undefined, null);
     expect(r.kinds[0][0].length + r.kinds[1][0].length + r.kinds[2][0].length).toBe(27);
     expect(r.notes.some((n) => n.includes('сложности'))).toBe(false);
-  });
-});
-
-describe('expandPermuted', () => {
-  const mk = (n: number, p: string) => Array.from({ length: n }, (_, i) => ({ id: `${p}${i}` }));
-  const base = (): any => ({
-    kinds: [[mk(6, 'a'), mk(6, 'b')], [mk(2, 'c'), mk(2, 'd')], [mk(1, 'e'), mk(1, 'f')]],
-    ticketCount: 2,
-  });
-  it('вариант 3 — перестановка 1, вариант 4 — перестановка 2, внутри вида', () => {
-    const r = expandPermuted(base(), 4, rng(5));
-    expect(r.ticketCount).toBe(4);
-    r.kinds.forEach((byTicket: any[][], k: number) => {
-      expect(byTicket.length).toBe(4);
-      for (const [t, b] of [[2, 0], [3, 1]]) {
-        const ids = byTicket[t].map((q) => q.id);
-        expect([...ids].sort()).toEqual(byTicket[b].map((q) => q.id).sort());
-        if (byTicket[b].length > 1) byTicket[t].forEach((q, i) => expect(q.id).not.toBe(byTicket[b][i].id));
-      }
-    });
-    expect(r.kinds[2][2][0].id).toBe('e0');
-  });
-  it('6 вариантов: перестановки одного исходного различаются', () => {
-    const r = expandPermuted(base(), 6, rng(9));
-    expect(r.kinds[0][2].map((q: any) => q.id).join()).not.toBe(r.kinds[0][4].map((q: any) => q.id).join());
-  });
-  it('пять разделов: главы 1–6 дают 27 заданий и все разделы в плане', () => {
-    const q: any[] = [];
-    const add = (ch: number, topics: number, per: number) => {
-      for (let o = 1; o <= topics; o++) {
-        for (const type of ['test', 'matching', 'open'] as const) {
-          for (let i = 1; i <= per; i++) q.push({ id: `${type}-${ch}-${o}-${i}`, type, topic_id: `t${ch}-${o}`, chapter_id: `c${ch}`, num: i, chapter: { order_index: ch }, topic: { order_index: o } });
-        }
-      }
-    };
-    add(1, 21, 3); add(2, 12, 3); add(3, 16, 3); add(4, 15, 3); add(5, 17, 3); add(6, 18, 3);
-    const picked = pickNct(q, 2, rng(11));
-    expect(picked.sections.sort()).toEqual(['atom', 'basic', 'elements', 'organic', 'solutions']);
-    expect(picked.kinds[0][0].length).toBe(18);
-    expect(picked.kinds[1][0].length).toBe(2);
-    expect(picked.kinds[2][0].length).toBe(7);
   });
 });

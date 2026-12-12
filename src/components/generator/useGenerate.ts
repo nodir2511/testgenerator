@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { supabase } from '../../lib/supabase';
 import { notifyError, notifyInfo } from '../../lib/errors';
 import { examProfileFor } from '../../../supabase/functions/_shared/examProfiles';
-import { pickNct, expandPermuted, NCT_DEFAULT_DIFFICULTY, type NctConfig, type NctDifficultyShares } from '../../../supabase/functions/_shared/nct';
+import { pickNct, NCT_DEFAULT_DIFFICULTY, type NctConfig, type NctDifficultyShares } from '../../../supabase/functions/_shared/nct';
 import { fitSettings, pickTickets, pickParallel, snapshotTickets, chapterTotalsFromCounts, poolStats as calcPoolStats, checkSettings } from '../../../supabase/functions/_shared/ticketing';
 import { loadLightPool, hydrateTickets } from '../../../supabase/functions/_shared/pool';
 import type { Subject, Chapter, Topic } from '../../types/database';
@@ -44,7 +44,6 @@ export interface GenCfg {
   title: string | null;
   /** режим «по формату НЦТ» (химия): 18 + 2 + 7, разделы по номерам */
   nct?: boolean;
-  nctPerm?: boolean;
   /** доли сложности тестов и соответствий, % (режим НЦТ); null — выбор сложности выключен, не задано — доли по умолчанию */
   nctDiff?: NctDifficultyShares | null;
 }
@@ -142,16 +141,15 @@ export function useGenerate(deps: GenerateDeps) {
         const { data: srcRows } = await supabase.from('sources').select('id, name').eq('is_deleted', false);
         const nctSources = new Set((srcRows || []).filter((r: any) => (examProfileFor(subjectName)?.sourcePattern ?? /ЦВЭ|НЦТ/i).test(r.name || '')).map((r: any) => r.id));
         allQuestionsRaw.forEach((q: any) => { q.isNct = !!q.source_id && nctSources.has(q.source_id); });
-        const permuted = !!cfg.nctPerm && ticketCount >= 4 && ticketCount % 2 === 0;
-        let np = pickNct(allQuestionsRaw, permuted ? 2 : ticketCount, Math.random, totals, cfg.nctDiff === undefined ? NCT_DEFAULT_DIFFICULTY : cfg.nctDiff, nctCfg);
+        let np = pickNct(allQuestionsRaw, ticketCount, Math.random, totals, cfg.nctDiff === undefined ? NCT_DEFAULT_DIFFICULTY : cfg.nctDiff, nctCfg);
 
         // Добор недостающих заданий из обычного пула (наши вопросы, подходящие по типу)
-        const targetT = permuted ? 2 : ticketCount;
         const totalPickedInNct = (np.kinds[0][0]?.length ?? 0) + (np.kinds[1][0]?.length ?? 0) + (np.kinds[2][0]?.length ?? 0);
         if (totalPickedInNct === 0) {
           notifyInfo('В выбранных темах недостаточно заданий формата НЦТ — билеты составлены из вопросов банка по типу');
           np.kinds = picked.kinds;
-        } else {
+        } else if (!nctCfg.strict) {
+          // при строгих правилах (химия) добора нет: он поставил бы повтор типа или лёгкий открытый вопрос
           const targets: Array<{ kind: 'test' | 'matching' | 'open'; want: number; idx: number }> = [
             { kind: 'test', want: nctCfg.composition.test, idx: 0 },
             { kind: 'matching', want: nctCfg.composition.matching, idx: 1 },
@@ -165,9 +163,9 @@ export function useGenerate(deps: GenerateDeps) {
             if (current < want) {
               const missing = want - current;
               const freeOwn = allQuestionsRaw.filter((q: any) => q.type === kind && !usedInNct.has(q.id) && !q.passage_id);
-              const fillPicked = pickParallel(freeOwn, missing, targetT, Math.random);
-              if (fillPicked.length === targetT && fillPicked.every(t => t.length === missing)) {
-                for (let t = 0; t < targetT; t++) {
+              const fillPicked = pickParallel(freeOwn, missing, ticketCount, Math.random);
+              if (fillPicked.length === ticketCount && fillPicked.every(t => t.length === missing)) {
+                for (let t = 0; t < ticketCount; t++) {
                   np.kinds[idx][t].push(...fillPicked[t]);
                   fillPicked[t].forEach(q => usedInNct.add(q.id));
                 }
@@ -178,7 +176,6 @@ export function useGenerate(deps: GenerateDeps) {
 
         if (np.notes.length) notifyInfo(`Формат НЦТ: ${np.notes.join('; ')}`);
         if (np.kinds[0][0]?.length + np.kinds[1][0]?.length + np.kinds[2][0]?.length === 0) throw new Error('В выбранных темах нет вопросов для формата НЦТ');
-        if (permuted) np = expandPermuted(np, ticketCount, Math.random);
         picked = np;
       }
 
@@ -222,7 +219,6 @@ export function useGenerate(deps: GenerateDeps) {
             auto_title: !cfg.title?.trim(),
             source: 'site',
             ...(nct ? { nct: true, nct_subject: nctCfg.key, nct_difficulty: cfg.nctDiff === undefined ? NCT_DEFAULT_DIFFICULTY : cfg.nctDiff } : {}),
-            ...(nct && cfg.nctPerm && ticketCount >= 4 && ticketCount % 2 === 0 ? { nct_perm: true } : {}),
           },
         },
         p_tickets: ticketsPayload,

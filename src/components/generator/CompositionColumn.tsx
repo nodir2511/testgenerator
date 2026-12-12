@@ -53,9 +53,6 @@ export interface NctGroup {
   /** выбор сложности включён (выключен — сложность при подборе не учитывается) */
   diffOn: boolean;
   setDiffOn: React.Dispatch<React.SetStateAction<boolean>>;
-  permAvailable: boolean;
-  permPref: boolean;
-  setPermPref: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 // Число вариантов
@@ -128,7 +125,7 @@ export const CompositionColumn: React.FC<CompositionColumnProps> = ({
     editComposition, setEditComposition, testCount, setTestCount, matchingCount, setMatchingCount, openCount, setOpenCount,
     readingCount, setReadingCount, clozeCount, setClozeCount, showTexts, standard, isStandard,
   },
-  nct: { isChem, nctCfg, nctPref, setNctPref, nctMode, diffShares, setDiffShare, diffSum, diffOn, setDiffOn, permAvailable, permPref, setPermPref },
+  nct: { isChem, nctCfg, nctPref, setNctPref, nctMode, diffShares, setDiffShare, diffSum, diffOn, setDiffOn },
   variants: { variantChoices, ticketCount, setTicketCount },
   quota: { limits, userLimits, leftToday },
   pool: { poolStats, pickEmpty, health, healthDot, fitted, fittedTotal, scopeMode, setScopeMode },
@@ -173,7 +170,7 @@ export const CompositionColumn: React.FC<CompositionColumnProps> = ({
           <span className="text-sm text-slate-700">
             <b className="text-slate-900">Билет по формату НЦТ</b>
             <span className="block text-slate-500 mt-0.5">
-              {nctCfg.composition.test + nctCfg.composition.matching + nctCfg.composition.open} заданий ({nctCfg.composition.test} тест. + {nctCfg.composition.matching} соотв. + {nctCfg.composition.open} откр.), {nctCfg.composition.points} баллов. {nctCfg.textSections ? <>Как в НЦТ 2026: сначала текст для чтения и 8 вопросов к нему (№ 1–8), затем текст с 8 пропусками (№ 9–16), потом 4 отдельных теста, 4 соответствия и 2 задания на порядок. Тексты берутся целиком, в разных вариантах — разные. Тип отдельного задания берётся по меткам, если они есть.</> : <>Задания идут блоками разделов, как в НЦТ: {nctCfg.sections.map((x) => x.name.toLowerCase()).join(' → ')}; баллы делятся между пройденными разделами. {nctCfg.uiNote ?? 'На каждое место берётся тип задания по меткам (в билете типы не повторяются), около 16 баллов — из сборника НЦТ (источник «ЦВЭ»). Берутся главы 1–6 и темы 7.4–7.12 (растворы); остальные темы пока не берутся.'}</>}
+              {nctCfg.composition.test + nctCfg.composition.matching + nctCfg.composition.open} заданий ({nctCfg.composition.test} тест. + {nctCfg.composition.matching} соотв. + {nctCfg.composition.open} откр.), {nctCfg.composition.points} баллов. {nctCfg.textSections ? <>Как в НЦТ 2026: сначала текст для чтения и 8 вопросов к нему (№ 1–8), затем текст с 8 пропусками (№ 9–16), потом 4 отдельных теста, 4 соответствия и 2 задания на порядок. Тексты берутся целиком, в разных вариантах — разные. Тип отдельного задания берётся по меткам, если они есть.</> : <>Задания идут блоками разделов, как в НЦТ: {nctCfg.sections.map((x) => x.name.toLowerCase()).join(' → ')}; баллы делятся между пройденными разделами. {nctCfg.uiNote ?? `На каждое место берётся тип задания по меткам (${nctCfg.strict ? 'приём решения в билете не повторяется, лёгкие задания идут только в тесты, расчётных тестов не больше двух' : 'в билете типы не повторяются'}), около 16 баллов — из сборника НЦТ (источник «ЦВЭ»). Берутся главы 1–6 и темы 7.4–7.12 (растворы); остальные темы пока не берутся.`}</>}
             </span>
           </span>
         </label>
@@ -217,29 +214,11 @@ export const CompositionColumn: React.FC<CompositionColumnProps> = ({
                 ))}
               </div>
               <div className={`text-xs ${diffSum === 100 ? 'text-slate-500' : 'text-rose-600 font-semibold'}`}>
-                Сумма: {diffSum} %. Открытые задачи всегда: {nctCfg.openDifficulty[0]} лёгких, {nctCfg.openDifficulty[1]} средних, {nctCfg.openDifficulty[2]} сложных.
+                Сумма: {diffSum} %. Открытые задачи всегда: {nctCfg.openDifficulty[0] ? `${nctCfg.openDifficulty[0]} лёгких, ` : 'без лёгких — '}{nctCfg.openDifficulty[1]} средних, {nctCfg.openDifficulty[2]} сложных.
               </div>
             </>
           )}
         </div>
-      )}
-
-      {nctMode && (
-        <label className={`flex items-start gap-2.5 rounded-xl border border-slate-200 p-3 ${permAvailable ? 'cursor-pointer' : 'opacity-60'}`}>
-          <input
-            type="checkbox"
-            className="mt-0.5 h-4 w-4"
-            checked={permPref && permAvailable}
-            disabled={!permAvailable}
-            onChange={(e) => { setPermPref(e.target.checked); try { localStorage.setItem('examiner_nct_perm', String(e.target.checked)); } catch { /* память недоступна */ } }}
-          />
-          <span className="text-sm text-slate-700">
-            <b className="text-slate-900">Переставленные варианты</b>
-            <span className="block text-slate-500 mt-0.5">
-              Разных вариантов только 2: вариант 3 — это вариант 1, а вариант 4 — вариант 2 с переставленными заданиями (тесты среди тестов, соответствия среди соответствий, открытые среди открытых). {permAvailable ? '' : 'Доступно при чётном числе вариантов от 4.'}
-            </span>
-          </span>
-        </label>
       )}
 
       {editComposition && (

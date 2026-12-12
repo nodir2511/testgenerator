@@ -203,7 +203,6 @@ export const TicketGenerator: React.FC = () => {
   const isChem = isStaff && !!examProfileFor(subjectName); // режим НЦТ: админы по предметам и выше (доли сложности — только главный админ)
   const [nctPref, setNctPref] = useState<boolean>(() => getStorageBool('examiner_nct_mode', false));
   const nctMode = isChem && nctPref;
-  const [permPref, setPermPref] = useState<boolean>(() => getStorageBool('examiner_nct_perm', false));
   const [diffShares, setDiffShares] = useState<NctDifficultyShares>(() => {
     const v = getStorageJSON<Partial<NctDifficultyShares>>('examiner_nct_diff', NCT_DEFAULT_DIFFICULTY);
     const ok = [v.easy, v.medium, v.hard].every((x) => typeof x === 'number' && x >= 0 && x <= 100) && (v.easy! + v.medium! + v.hard!) === 100;
@@ -220,8 +219,6 @@ export const TicketGenerator: React.FC = () => {
       return next;
     });
   };
-  const permAvailable = !nctCfg.textSections && ticketCount >= 4 && ticketCount % 2 === 0;
-  const nctPerm = nctMode && permPref && permAvailable;
   const isStandard = !!standard && testCount === standard.test && matchingCount === standard.matching && openCount === standard.open
     && readingCount === (standard.reading ?? 0) && clozeCount === (standard.cloze ?? 0);
 
@@ -455,7 +452,7 @@ export const TicketGenerator: React.FC = () => {
     subjectId, chapterIds: effChapterIds, topicIds: effTopicIds,
     test: testCount, matching: matchingCount, open: openCount, tickets: ticketCount,
     ...(readingCount + clozeCount > 0 ? { reading: readingCount, cloze: clozeCount } : {}),
-    shuffleOptions, shuffleMatching, title: customTitle.trim() || null, nct: nctMode, nctPerm,
+    shuffleOptions, shuffleMatching, title: customTitle.trim() || null, nct: nctMode,
     ...(nctMode && isOwner ? { nctDiff: diffOn ? diffShares : null } : {}),
   });
 
@@ -585,7 +582,7 @@ export const TicketGenerator: React.FC = () => {
             editComposition, setEditComposition, testCount, setTestCount, matchingCount, setMatchingCount, openCount, setOpenCount,
             readingCount, setReadingCount, clozeCount, setClozeCount, showTexts, standard, isStandard,
           }}
-          nct={{ isChem, nctCfg, nctPref, setNctPref, nctMode, diffShares, setDiffShare, diffSum, diffOn, setDiffOn, permAvailable, permPref, setPermPref }}
+          nct={{ isChem, nctCfg, nctPref, setNctPref, nctMode, diffShares, setDiffShare, diffSum, diffOn, setDiffOn }}
           variants={{ variantChoices, ticketCount, setTicketCount }}
           quota={{ limits, userLimits, leftToday }}
           pool={{ poolStats, pickEmpty, health, healthDot, fitted, fittedTotal, scopeMode, setScopeMode }}

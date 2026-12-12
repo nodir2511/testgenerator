@@ -10,7 +10,7 @@ import { supabase } from '../lib/supabase';
 import { fetchBatchSlots, fetchFullQuestions, fetchNctSourceIds, fetchSubjectPool, fetchTopicInfos, fetchTopicPool, saveBatchChanges, type BatchSlots, type TopicInfo } from '../lib/batchEdit';
 import {
   applyToSlots, blockCandidates, blocksWithoutLinkClash, blockSlots, blockSwapChanges, buildLinks, buildRowChanges, candidatesFor, isEmptySnapshot, isPermutedBatch, mirrorChanges, mirrorPlan,
-  nctCandidatesFor, nctTieredCandidates, otherTypeCandidates, otherTypeOptions, paramsAfterEdit, sameTypeElsewhere, planNctTopicRemoval, planTopicRemoval, scopeTopicIds, sectionOfPoolQ, topicCounts, twinSlots, TYPE_LABEL, usedPassageIds, withoutTwins,
+  nctCandidatesFor, nctTieredCandidates, otherTypeCandidates, strictCandidates, otherTypeOptions, paramsAfterEdit, sameTypeElsewhere, planNctTopicRemoval, planTopicRemoval, scopeTopicIds, sectionOfPoolQ, topicCounts, twinSlots, TYPE_LABEL, usedPassageIds, withoutTwins,
   type NctTier, type PassageBlockQ, type PoolQ, type RowChange, type Slot,
 } from '../lib/questionSwap';
 import { FormattedText } from './FormulaEditor';
@@ -462,15 +462,17 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
   useNctTypes(batch.subjectName); // названия типов НЦТ этого предмета (подгружаются отдельным файлом)
   const data = ed.data!;
   // Билет по формату НЦТ: замена только из пула раздела, того же вида и типа задания
-  const nctBatch = Boolean(batch.generation_params?.nct) && !!slot.questionId;
   const nctCfg = nctConfigByKey(batch.generation_params?.nct_subject);
+  // Химия: строгие правила — замена смотрит на весь остальной билет; пустое место заполняется по тем же правилам
+  const strictRules = Boolean(batch.generation_params?.nct) && !!nctCfg.strict;
+  const nctBatch = Boolean(batch.generation_params?.nct) && (!!slot.questionId || strictRules);
   const sourcesQ = useQuery({ queryKey: ['nct_sources'], queryFn: fetchNctSourceIds, enabled: nctBatch, staleTime: 5 * 60_000 });
   const slotTopic = slot.topicId ? ed.topicById.get(slot.topicId) : undefined;
   const section = useMemo(
     () => (nctBatch && slotTopic ? sectionOfPoolQ({ chapter: { order_index: slotTopic.chapterOrder }, topic: { order_index: slotTopic.order }, nct_type: slot.nctType }, nctCfg) : null),
     [nctBatch, slotTopic, slot.nctType, nctCfg],
   );
-  const nctMode = nctBatch && section !== null;
+  const nctMode = nctBatch && (strictRules || section !== null);
   const [anySource, setAnySource] = useState(false);
   // Галочка «Другой тип задания»: вопросы выбранного типа из всего предмета; на этом месте он встанет во всех вариантах
   const [otherType, setOtherType] = useState(false);
@@ -481,7 +483,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
     [section, ed.scopeTopics, nctCfg],
   );
   // Место с меткой типа задания: замена — из всех вопросов предмета с этой меткой (по типу, а не по теме)
-  const byType = !!slot.nctType;
+  const byType = !!slot.nctType || strictRules;
   const wholeSubject = byType || otherType;
   const poolTopics = useMemo(() => (byType ? ed.topics.map((t) => t.id) : sectionTopics), [byType, ed.topics, sectionTopics]); // при byType — только для проверки «есть темы»
 
@@ -500,7 +502,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
   });
   // Билет НЦТ: если вопросов того же типа не осталось (тип редкий, а вариантов много), показываем другие вопросы того же раздела и вида
   const scopeSet = useMemo(() => (ed.scopeTopics.length < ed.topics.length ? new Set(ed.scopeTopics.map((t) => t.id)) : null), [ed.scopeTopics, ed.topics]);
-  const { cands: allCands, relaxed, total, bothSources, tier, typeOptions } = useMemo((): { cands: PoolQ[]; relaxed: boolean; total: number; bothSources: boolean; tier: NctTier | null; typeOptions: Array<{ type: string; count: number }> } => {
+  const { cands: allCands, relaxed, total, bothSources, tier, typeOptions, repeatsTopic } = useMemo((): { cands: PoolQ[]; relaxed: boolean; total: number; bothSources: boolean; tier: NctTier | null; typeOptions: Array<{ type: string; count: number }>; repeatsTopic?: boolean } => {
     if (!poolQ.data) return { cands: [], relaxed: false, total: 0, bothSources: false, tier: null, typeOptions: [] };
     const used = new Set(data.slots.map((s) => s.questionId).filter((x): x is string => !!x));
     // остальные вопросы этого варианта и его двойников (замена встанет во все)
@@ -512,6 +514,20 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
     if (nctMode) {
       const src = sourcesQ.data ?? new Set<string>();
       const pool = poolQ.data.map((q) => ({ ...q, isNct: !!q.source_id && src.has(q.source_id) }));
+      if (strictRules) {
+        const got = strictCandidates(pool, data.slots, slot, links, scopeSet, nctCfg);
+        const list = otherType ? got.cands.filter((q) => q.nct_type !== slot.nctType) : got.cands;
+        const isNct = !!slot.sourceId && src.has(slot.sourceId);
+        // «как у заменяемого» — сборник НЦТ или банк; у этого источника ничего нет или место пустое — показываются все
+        const own = list.filter((q) => Boolean(q.isNct) === isNct);
+        const bothSources = own.length > 0 && own.length < list.length;
+        const fit = anySource || !slot.questionId || !own.length ? list : own;
+        const counts = new Map<string, number>();
+        for (const q of fit) counts.set(q.nct_type!, (counts.get(q.nct_type!) ?? 0) + 1);
+        const typeOptions = otherType ? [...counts].map(([type, count]) => ({ type, count })) : [];
+        const shown = otherType ? fit.filter((q) => q.nct_type === pickType) : fit;
+        return { cands: shown, relaxed: false, total: shown.length, bothSources, tier: null, typeOptions, repeatsTopic: got.repeatsTopic };
+      }
       const info = { section, nctType: slot.nctType ?? null, difficulty: slot.nctDifficulty ?? null, isNct: !!slot.sourceId && src.has(slot.sourceId) };
       const types = new Set(ticketSlots.map((s) => s.nctType).filter((x): x is string => !!x));
       if (otherType) {
@@ -544,7 +560,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
     }
     const list = candidatesFor(poolQ.data, slot.type, used, others, links);
     return { cands: list, relaxed: false, total: list.length, bothSources: false, tier: null, typeOptions: [] };
-  }, [poolQ.data, data, slot, twins, tab, nctMode, section, sectionTopics, byType, scopeSet, sourcesQ.data, anySource, nctCfg, otherType, pickType]);
+  }, [poolQ.data, data, slot, twins, tab, nctMode, strictRules, section, sectionTopics, byType, scopeSet, sourcesQ.data, anySource, nctCfg, otherType, pickType]);
   // Постранично по 25: «Назад» / «Дальше»; при смене условий подбора — снова первая страница
   const [page, setPage] = useState(0);
   React.useEffect(() => { setPage(0); }, [anySource, tab, otherTopic, otherType, pickType]);
@@ -564,7 +580,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
         const links = buildLinks([...poolQ.data, ...data.slots.filter((s) => s.questionId).map((s) => ({ id: s.questionId!, linked_ids: s.linked }))]);
         // при «Другом типе задания» остальные варианты тоже берут вопросы только из тем набора
         const swapPool = otherType && scopeSet ? poolQ.data.filter((x) => scopeSet.has(x.topic_id)) : poolQ.data;
-        const r = sameTypeElsewhere(data.slots, slot, q, swapPool, scopeSet, links, permuted);
+        const r = sameTypeElsewhere(data.slots, slot, q, swapPool, scopeSet, links, permuted, strictRules);
         base = [...base, ...r.changes];
         missing = r.missing;
       }
@@ -614,7 +630,9 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
             />
           )}
           {!otherType && <p>
-            {slot.nctType
+            {strictRules
+              ? <>Билет по формату НЦТ: показаны вопросы вида «{typeName}» из тем набора, тип и тема которых в этом варианте ещё не встречаются{slot.nctType ? <>; сначала — того же типа «{nctTypeName(slot.nctType)}»</> : null}. Лёгкие идут только в тесты, расчётных тестов — не больше двух.</>
+              : slot.nctType
               ? <>Билет по формату НЦТ: подойдёт вопрос вида «{typeName}» с типом задания «{nctTypeName(slot.nctType)}», которого нет в билетах набора. Сначала — из тем, выбранных при создании набора; нет таких — близкие типы заданий оттуда же; затем — из остальных тем предмета.</>
               : <>Билет по формату НЦТ: подойдёт только вопрос вида «{typeName}» из раздела «{nctCfg.sections.find((x) => x.key === section)?.name ?? section}» без метки или с типом, которого ещё нет в этом билете, и которого нет в билетах набора.</>}
           </p>}
@@ -653,6 +671,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
         <p className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">{nctMode ? `Нет свободных вопросов вида «${typeName}» такого типа.${bothSources && !anySource ? ' Попробуйте «Любой источник».' : ''}` : `В этой теме нет свободных вопросов вида «${typeName}». Выберите другую тему.`}</p>
       ) : (
         <ul className="space-y-2">
+          {repeatsTopic && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Свободных тем не осталось — у этих вопросов тема повторяется, тип решения всё равно новый.</li>}
           {relaxed && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Вопросов типа «{nctTypeName(slot.nctType)}» больше не осталось — показаны другие свободные вопросы того же раздела и вида.</li>}
           {tier && tier !== 'same' && (
             <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">
