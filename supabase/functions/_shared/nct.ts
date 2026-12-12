@@ -172,6 +172,33 @@ export type NctPlan = Record<string, NctSlot>;
 export type NctHave = Record<string, { test: number; matching: number; open: number }>;
 
 /**
+ * Баллы разделов с учётом того, сколько раздел реально может дать на каждый из T вариантов без повторов.
+ * Если всех вопросов вместе не хватает на билет, считаем с повторами; не хватает и так — оставляем как есть.
+ */
+function fitToBank(present: NctSection[], target: Record<string, number>, have: NctHave, T: number, cfg: NctConfig): Record<string, number> {
+  const { test: TEST, matching: MATCH, open: OPEN, points } = cfg.composition;
+  const { matching: PM, open: PO } = cfg.pointsPer;
+  for (const per of [T, 1]) {
+    const can = (k: NctSection) => {
+      const n = (t: Kind, max: number) => Math.min(max, Math.floor((have[k]?.[t] ?? 0) / per));
+      return n('test', TEST) + PM * n('matching', MATCH) + PO * n('open', OPEN);
+    };
+    if (present.reduce((a, k) => a + can(k), 0) < points) continue;
+    const fixed: Record<string, number> = {};
+    let free = present;
+    let goal = target;
+    for (;;) {
+      const short = free.filter((k) => goal[k] > can(k));
+      if (!short.length) return { ...goal, ...fixed };
+      for (const k of short) fixed[k] = can(k);
+      free = free.filter((k) => !short.includes(k));
+      goal = sectionPoints(free, points - Object.values(fixed).reduce((a, b) => a + b, 0), cfg);
+    }
+  }
+  return target;
+}
+
+/**
  * Раскладка 18 тестов + 2 соответствий (по 4 балла) + 7 открытых (по 2 балла) по разделам так,
  * чтобы баллы раздела отличались от нормы не больше чем на 1. Перебор; среди лучших — случайный.
  * Сначала ограничиваем число заданий тем, что хватит на все варианты без повторов, потом тем, что есть,
@@ -199,8 +226,12 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
     ? { ...sectionPoints(rest, cfg.composition.points - Object.values(heldPoints).reduce((a, b) => a + b, 0), cfg), ...heldPoints }
     : target;
 
+  // При части тем раздел может состоять из пары случайных заданий (в главе 4 таджикского — несколько морфологических).
+  // Такому разделу нельзя назначать баллы сверх того, что он может дать: излишек уходит остальным по их долям.
+  const openTarget = isSubset ? fitToBank(present, target, have, Math.max(1, ticketCount), cfg) : target;
+
   const run = (cap0: (k: NctSection, type: Kind) => number, tol: number, hold = false): NctPlan | null => {
-    const goal = hold ? heldTarget : target;
+    const goal = hold ? heldTarget : openTarget;
     const rng = (k: NctSection, t: Kind): [number, number] =>
       (isSubset && !(hold && held.includes(k)) ? [0, Infinity] : (cfg.kindRange?.[k]?.[t] ?? [0, Infinity]));
     const cap = (k: NctSection, t: Kind) => {
@@ -269,6 +300,13 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
   if (held.length) {
     for (const tol of TOLERANCE) {
       const got = run((k, t) => Math.floor((have[k]?.[t] ?? 0) / T), tol, true);
+      if (got) return got;
+    }
+  }
+  // при части тем полный билет без повторов важнее точных долей: сначала расширяем допуск, и только потом берём с повторами
+  if (isSubset) {
+    for (const tol of TOLERANCE) {
+      const got = run((k, t) => Math.floor((have[k]?.[t] ?? 0) / T), tol);
       if (got) return got;
     }
   }

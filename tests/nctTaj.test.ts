@@ -200,6 +200,23 @@ describe('режим НЦТ: таджикский язык — подбор би
     expect(pickNct(only, 2, rng(1), undefined, undefined, TAJ_CONFIG).kinds.map((k) => k[0].length)).toEqual([20, 4, 2]);
   });
 
+  it('только глава 4 с парой морфологических заданий: билет полный, морфология не получает больше мест, чем у неё вопросов', () => {
+    const stray = (type: 'test' | 'open', code: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      id: `stray-${type}-${i}`, type, topic_id: 't4.3', chapter_id: 'c4', chapter: { order_index: 4 }, topic: { order_index: 3 }, nct_type: code,
+    }));
+    const pool = [...tajPool(per).filter((q) => q.chapter.order_index === 4), ...stray('test', 'TAJ_VERB_TENSE', 2), ...stray('open', 'TAJ_MORPH_AN', 12)];
+    for (const T of [1, 4]) {
+      for (const seed of [1, 2, 3]) {
+        const r = pickNct(pool, T, rng(seed), undefined, undefined, TAJ_CONFIG);
+        expect(r.kinds.map((k) => k[T - 1].length), `T ${T} seed ${seed}`).toEqual([20, 4, 2]);
+        expect(r.notes.filter((n) => n.includes('не хватило'))).toEqual([]);
+        // доли ибора и синтаксиса между собой — как в экзамене (12 : 25), а не случайные
+        const pts = (s: string) => r.plan[s].test + 4 * r.plan[s].matching + 2 * r.plan[s].open;
+        expect(pts('synt')).toBeGreaterThan(pts('ibora'));
+      }
+    }
+  });
+
   it('полный билет: ибора и синтаксис — ровно 5 тестов, 2 соответствия и 1 открытое', () => {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       const r = pickNct(tajPool(per), 2, rng(seed), undefined, undefined, TAJ_CONFIG);
