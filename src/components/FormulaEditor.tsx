@@ -235,7 +235,10 @@ const MathNodeView: React.FC<{ node: MathNode; state?: FmtState }> = ({ node, st
 };
 
 const renderToken = (t: FmtToken, idx: number) => {
-  let el: React.ReactNode = t.text;
+  // Перенос строки в тексте вопроса (строки бейта, пункты списка) показываем переносом
+  let el: React.ReactNode = t.text.includes('\n')
+    ? t.text.split(/\r?\n/).map((line, i) => <React.Fragment key={i}>{i > 0 && <br />}{line}</React.Fragment>)
+    : t.text;
   if (t.sub) el = <sub className="font-semibold">{el}</sub>;
   if (t.sup) el = <sup className="font-semibold">{el}</sup>;
   if (t.b) el = <strong>{el}</strong>;

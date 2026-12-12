@@ -47,6 +47,12 @@ export interface NctConfig {
   kindRange?: Record<string, Partial<Record<Kind, [number, number]>>>;
   /** разделы, для которых в банке может не быть заданий (таджикский: литература): их отсутствие не делает подбор «частичным», жёсткая раскладка kindRange остаётся */
   optionalSections?: string[];
+  /**
+   * Разделы, чьи границы kindRange и баллы полного экзамена действуют и при выборе части тем: выбранные темы не должны
+   * раздувать их долю (таджикский: ибора и синтаксис — глава 4). Излишек баллов уходит остальным разделам; если без этих
+   * разделов билет не собрать (выбрана только глава 4 или в остальных не хватает заданий), ограничение снимается.
+   */
+  holdInSubset?: string[];
   /** сколько раз один тип может встретиться в билете (по умолчанию 1: тип не повторяется; у истории 2 — в настоящих билетах типы повторяются) */
   maxTypeUse?: number;
   /**
@@ -176,11 +182,24 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
   const allowed = (k: NctSection, t: Kind) => !cfg.kindSections?.[t] || cfg.kindSections[t]!.includes(k);
   const n = present.length;
 
-  const run = (cap0: (k: NctSection, type: Kind) => number, tol: number): NctPlan | null => {
-    // Если выбрана только часть разделов экзамена (например, одна глава или несколько тем),
-    // лимиты полного экзамена (kindRange, maxPerSection, maxByTypes) не должны блокировать подбор:
-    const isSubset = cfg.sections.some((x) => !present.includes(x.key) && !(cfg.optionalSections ?? []).includes(x.key));
-    const rng = (k: NctSection, t: Kind): [number, number] => (isSubset ? [0, Infinity] : (cfg.kindRange?.[k]?.[t] ?? [0, Infinity]));
+  // Если выбрана только часть разделов экзамена (например, одна глава или несколько тем),
+  // лимиты полного экзамена (kindRange, maxPerSection, maxByTypes) не должны блокировать подбор:
+  const isSubset = cfg.sections.some((x) => !present.includes(x.key) && !(cfg.optionalSections ?? []).includes(x.key));
+
+  // Разделы, которые и при части тем держатся в границах полного экзамена (holdInSubset), и баллы с учётом этого
+  const listed = isSubset ? present.filter((k) => cfg.holdInSubset?.includes(k)) : [];
+  const held = listed.length < n ? listed : [];
+  const full = sectionPoints(cfg.sections.map((x) => x.key), undefined, cfg);
+  const heldPoints = Object.fromEntries(held.map((k) => [k, Math.min(target[k], full[k])]));
+  const rest = present.filter((k) => !held.includes(k));
+  const heldTarget = held.length
+    ? { ...sectionPoints(rest, cfg.composition.points - Object.values(heldPoints).reduce((a, b) => a + b, 0), cfg), ...heldPoints }
+    : target;
+
+  const run = (cap0: (k: NctSection, type: Kind) => number, tol: number, hold = false): NctPlan | null => {
+    const goal = hold ? heldTarget : target;
+    const rng = (k: NctSection, t: Kind): [number, number] =>
+      (isSubset && !(hold && held.includes(k)) ? [0, Infinity] : (cfg.kindRange?.[k]?.[t] ?? [0, Infinity]));
     const cap = (k: NctSection, t: Kind) => {
       if (t !== 'test' && !allowed(k, t) && !isSubset) return 0;
       const maxPer = isSubset ? Infinity : (cfg.maxPerSection?.[t] ?? Infinity);
@@ -211,7 +230,7 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
     for (const m of ms) {
       for (const o of os) {
         if (m.some((v, i) => v < floor(present[i], 'matching')) || o.some((v, i) => v < floor(present[i], 'open'))) continue;
-        const c = present.map((k, i) => target[k] - PM * m[i] - PO * o[i]);
+        const c = present.map((k, i) => goal[k] - PM * m[i] - PO * o[i]);
         // c — «идеальные» тесты; корректируем в пределах ±1 балла так, чтобы сумма тестов была TEST
         const base = c.map((v, i) => Math.max(floor(present[i], 'test'), cfg.kindRange ? Math.min(v, cap(present[i], 'test')) : v));
         let diff = TEST - base.reduce((a, b) => a + b, 0);
@@ -228,7 +247,7 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
         let ok = true;
         present.forEach((k, i) => {
           const pts = tests[i] + PM * m[i] + PO * o[i];
-          const d = Math.abs(pts - target[k]);
+          const d = Math.abs(pts - goal[k]);
           if (d > tol) ok = false;
           dev += d;
         });
@@ -242,8 +261,16 @@ export function planNct(present: NctSection[], have: NctHave, ticketCount: numbe
   };
 
   const T = Math.max(1, ticketCount);
+  const TOLERANCE = [1, 2, 3, 5, 10, 40];
+  // сначала с удержанными разделами и только если вопросов хватает на все варианты без повторов
+  if (held.length) {
+    for (const tol of TOLERANCE) {
+      const got = run((k, t) => Math.floor((have[k]?.[t] ?? 0) / T), tol, true);
+      if (got) return got;
+    }
+  }
   // допуск по баллам раздела: сначала ±1 (как у химии), при невозможности — шире
-  for (const tol of [1, 2, 3, 5, 10, 40]) {
+  for (const tol of TOLERANCE) {
     const got = run((k, t) => Math.floor((have[k]?.[t] ?? 0) / T), tol) ?? run((k, t) => have[k]?.[t] ?? 0, tol) ?? run(() => 1000, tol);
     if (got) return got;
   }

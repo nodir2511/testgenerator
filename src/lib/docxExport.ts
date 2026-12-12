@@ -222,11 +222,16 @@ const xmlEscape = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').
 function formattedRuns(t: FmtToken, isItalic: boolean, fontSize: number, isBold: boolean): TextRun[] {
   const out: TextRun[] = [];
   // В Times New Roman нет стрелок равновесия ⇄ ⇌ (в Word вместо них пустой квадрат): их набираем шрифтом, где они есть
-  for (const piece of t.text.split(/([⇄⇌])/)) {
-    if (!piece) continue;
+  // Перевод строки в тексте — настоящий разрыв строки Word (сам по себе «\n» Word показывает пробелом)
+  const pieces = t.text.split(/\r?\n/).flatMap((line, i) =>
+    line.split(/([⇄⇌])/).filter(Boolean).map((piece, j) => ({ piece, br: i > 0 && j === 0 }))
+      .concat(i > 0 && !line ? [{ piece: '', br: true }] : [])
+  );
+  for (const { piece, br } of pieces) {
     out.push(
       new TextRun({
         text: piece,
+        break: br ? 1 : undefined,
         font: /^[⇄⇌]$/.test(piece) ? 'Cambria Math' : 'Times New Roman',
         size: fontSize,
         bold: isBold || t.b,

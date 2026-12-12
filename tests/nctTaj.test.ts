@@ -184,6 +184,31 @@ describe('режим НЦТ: таджикский язык — подбор би
     expect(r.sections).toEqual(['morph']);
   });
 
+  it('выбраны не все главы: на главу 4 (ибора и синтаксис) приходится не больше, чем в полном билете', () => {
+    const chapter4 = (chapters: number[], seed: number, p = per) => {
+      const r = pickNct(tajPool(p).filter((q) => chapters.includes(q.chapter.order_index)), 2, rng(seed), undefined, undefined, TAJ_CONFIG);
+      expect(r.kinds.map((k) => k[0].length)).toEqual([20, 4, 2]);
+      return r.kinds.map((k) => k[0].filter((q) => q.chapter.order_index === 4).length);
+    };
+    for (const seed of [1, 2, 3]) {
+      for (const chapters of [[1, 2, 3, 4], [1, 2, 3, 4, 6], [3, 4]]) expect(chapter4(chapters, seed), `главы ${chapters}`).toEqual([5, 2, 1]);
+    }
+    // только глава 4 — билет всё равно полный
+    expect(chapter4([4], 1)).toEqual([20, 4, 2]);
+    // соответствия взять больше неоткуда (глава 6 без соответствий) — глава 4 даёт столько, сколько нужно
+    const only = tajPool(per).filter((q) => q.chapter.order_index === 4 || (q.chapter.order_index === 6 && q.type === 'test'));
+    expect(pickNct(only, 2, rng(1), undefined, undefined, TAJ_CONFIG).kinds.map((k) => k[0].length)).toEqual([20, 4, 2]);
+  });
+
+  it('полный билет: ибора и синтаксис — ровно 5 тестов, 2 соответствия и 1 открытое', () => {
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const r = pickNct(tajPool(per), 2, rng(seed), undefined, undefined, TAJ_CONFIG);
+      expect(r.plan.ibora).toEqual({ test: 1, matching: 1, open: 0 });
+      expect(r.plan.synt).toEqual({ test: 4, matching: 1, open: 1 });
+      expect(r.plan.morph).toEqual({ test: 7, matching: 2, open: 1 });
+    }
+  });
+
   it('если литература появится в банке, она занимает №20 и №24', () => {
     const have = Object.fromEntries(SECTIONS.map((s) => [s, { test: 50, matching: 20, open: 20 }]));
     const plan = planNct(SECTIONS, have, 2, rng(1), TAJ_CONFIG)!;
