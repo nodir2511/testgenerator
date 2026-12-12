@@ -140,7 +140,7 @@ export const QualityView: React.FC = () => {
   }, [scope]);
 
   const saveCache = (sc: string, s: Scan, fingerprint: string) => writeScanCache(sc, {
-    v: 2, at: s.at, fingerprint, total: s.total,
+    v: 3, at: s.at, fingerprint, total: s.total,
     questions: [...s.byId.values()],
     issues: s.issues.map((x) => ({ id: x.q.id, codes: x.codes })),
     pairs: s.pairs,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bankDupDoc, type BankQ } from '../src/lib/bankScan';
 import { buildIndex, findPairs, findSimilar, normalizeText, type DupDoc } from '../src/lib/duplicates';
 
 const doc = (id: string, content: string, options?: string[], answer?: string, correct?: string[]): DupDoc => ({ id, variants: [{ content, options, answer: correct ?? null }], answer });
@@ -82,5 +83,24 @@ describe('findPairs', () => {
     ]);
     expect(pairs).toHaveLength(1);
     expect(pairs[0]).toMatchObject({ a: '1', b: '2', exact: true });
+  });
+});
+
+describe('вопросы к разным текстам', () => {
+  const q = (id: string, passage_id: string | null) => bankDupDoc({
+    id, type: 'test', content: 'What is next to the chair?', passage_id,
+    options: ['a passport', 'a ticket', 'a watch', 'an umbrella'].map((text, i) => ({ id: `${id}-${i}`, text, is_correct: i === 0 })),
+  } as BankQ);
+
+  it('одинаковый вопрос из двух разных текстов — не дубль', () => {
+    expect(findPairs([q('a', 'text-1'), q('b', 'text-2')])).toEqual([]);
+  });
+
+  it('вопрос из текста и такой же одиночный — не дубль', () => {
+    expect(findPairs([q('a', 'text-1'), q('b', null)])).toEqual([]);
+  });
+
+  it('повтор внутри одного текста находится', () => {
+    expect(findPairs([q('a', 'text-1'), q('b', 'text-1')])).toHaveLength(1);
   });
 });

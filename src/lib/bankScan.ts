@@ -61,7 +61,7 @@ export function bankDupDoc(q: BankQ): DupDoc {
   const variants = [{ content: q.content, ...lang((o) => o.text) }];
   if (q.content_ru && q.content_ru !== q.content) variants.push({ content: q.content_ru, ...lang((o) => o.text_ru || o.text) });
   if (q.content_tg && q.content_tg !== q.content) variants.push({ content: q.content_tg, ...lang((o) => o.text_tg || o.text) });
-  return { id: q.id, variants, answer: q.type === 'open' && q.correct_numeric_answer != null ? String(q.correct_numeric_answer) : null };
+  return { id: q.id, variants, group: q.passage_id ?? null, answer: q.type === 'open' && q.correct_numeric_answer != null ? String(q.correct_numeric_answer) : null };
 }
 
 export type AnyIssue = IssueCode | CheckCode;

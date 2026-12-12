@@ -7,7 +7,7 @@ import { answerView, type AnswerView, type AnyIssue, type BankQ } from './bankSc
 
 export type CompactQ = Pick<BankQ, 'id' | 'type' | 'num' | 'content' | 'chapter' | 'topic' | 'linked_ids'> & { view?: AnswerView };
 export interface CachedScan {
-  v: 2;
+  v: 3;
   at: number;
   fingerprint: string;
   total: number;
@@ -43,7 +43,7 @@ export function readScanCache(scope: string): CachedScan | null {
   try {
     const raw = localStorage.getItem(key(scope));
     const c = raw ? (JSON.parse(raw) as CachedScan) : null;
-    return c && c.v === 2 && Array.isArray(c.pairs) && Array.isArray(c.issues) && Array.isArray(c.questions) ? c : null;
+    return c && c.v === 3 && Array.isArray(c.pairs) && Array.isArray(c.issues) && Array.isArray(c.questions) ? c : null;
   } catch { return null; }
 }
 

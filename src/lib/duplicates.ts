@@ -16,6 +16,8 @@ export interface DupDoc {
   variants: DupVariant[];
   /** Ответ открытого вопроса: с разными ответами вопросы не считаются одинаковыми */
   answer?: string | null;
+  /** Текст, к которому относится вопрос (`passage_id`): похожие ищутся только внутри одной группы — одинаковый вопрос к разным текстам не повтор */
+  group?: string | null;
 }
 /** answerDiffers: вопрос и набор вариантов те же, а верный ответ другой — стоит проверить, какая запись верна (не повтор). С другими вариантами такие вопросы разными считаются и не находятся */
 export interface DupMatch { id: string; score: number; exact: boolean; answerDiffers: boolean }
@@ -48,7 +50,7 @@ const jaccard = (a: Set<string>, b: Set<string>) => {
 };
 
 interface Prepared { content: string; contentGrams: Set<string>; options: string; optionGrams: Set<string>; hasOptions: boolean; answer: string | null }
-interface PreparedDoc { id: string; variants: Prepared[]; answer: string | null }
+interface PreparedDoc { id: string; variants: Prepared[]; answer: string | null; group: string | null }
 
 function prepare(doc: DupDoc): PreparedDoc {
   const variants = doc.variants
@@ -60,7 +62,7 @@ function prepare(doc: DupDoc): PreparedDoc {
       return { content, contentGrams: grams(content), options, optionGrams: grams(options), hasOptions: opts.length > 0, answer: ans || null };
     })
     .filter((v) => v.content !== '');
-  return { id: doc.id, variants, answer: doc.answer == null || doc.answer === '' ? null : String(doc.answer).trim() };
+  return { id: doc.id, variants, answer: doc.answer == null || doc.answer === '' ? null : String(doc.answer).trim(), group: doc.group ?? null };
 }
 
 function pairScore(a: Prepared, b: Prepared): { score: number; exact: boolean } {
@@ -129,7 +131,7 @@ export function findSimilar(index: DupIndex, doc: DupDoc, opts: FindOptions = {}
     seen.add(g);
     const list = index.postings.get(g);
     if (!list || list.length > index.cap) continue;
-    for (const i of list) if (i < onlyBefore) counts.set(i, (counts.get(i) ?? 0) + 1);
+    for (const i of list) if (i < onlyBefore && index.docs[i].group === me.group) counts.set(i, (counts.get(i) ?? 0) + 1);
   }
   const candidates = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25);
   const out: DupMatch[] = [];
