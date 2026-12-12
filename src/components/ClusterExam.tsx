@@ -12,8 +12,7 @@ import {
   CLUSTER_SUBJECTS, CLUSTER_KINDS, CLUSTER_MIN_SUBJECTS, CLUSTER_MAX_SUBJECTS, LEGACY_KINDS, type ClusterKind, type ClusterCounts,
 } from '../lib/clusterSlots';
 import {
-  fitSettings, pickParallel, separateLinked, chapterTotalsFromCounts, totalsOf, poolStats as calcPoolStats, toSnapshot, preferUnused,
-} from '../../supabase/functions/_shared/ticketing';
+  fitSettings, pickParallel, separateLinked, chapterTotalsFromCounts, totalsOf, poolStats as calcPoolStats, toSnapshot, preferUnused, dropCoveredFormulas } from '../../supabase/functions/_shared/ticketing';
 import { loadLightPool, hydrateTickets } from '../../supabase/functions/_shared/pool';
 import { Layers, Loader2, Download, ChevronDown, ChevronRight, CheckCircle2, ArrowUp, ArrowDown, X, Plus } from 'lucide-react';
 import { CustomSelect } from './CustomSelect';
@@ -142,7 +141,7 @@ async function pickForSlot(
     usedP,
   ]);
   // Вопросы к тексту (английский) поодиночке в книжку не идут; кэш не меняем
-  const selected = cached.filter((q) => !q.passage_id).map((q) => ({ ...q }));
+  const selected = dropCoveredFormulas(cached).filter((q) => !q.passage_id).map((q) => ({ ...q }));
 
   const fit = fitSettings(calcPoolStats(selected), {
     testCount: want.test, matchingCount: want.matching, openCount: want.open,

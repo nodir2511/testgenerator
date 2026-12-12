@@ -338,7 +338,7 @@ export function sameTypeElsewhere(
     // строгие правила (химия): вариант получает этот тип, только если он не повторяет остальной билет
     const allowed = strict ? strictCandidates(ordered, slots, t, links, scope) : null;
     const pick = allowed
-      ? allowed.cands.find((q) => !used.has(q.id))
+      ? (allowed.repeatsType ? undefined : allowed.cands.find((q) => !used.has(q.id)))
       : ordered.find((q) => !used.has(q.id) && !clashes(q.id, others, links));
     if (!pick) { missing.push(t.ticketNumber); continue; }
     used.add(pick.id);
@@ -350,14 +350,14 @@ export function sameTypeElsewhere(
 // ---------- Замена по строгим правилам (химия) ----------
 
 /**
- * Кандидаты на место билета НЦТ химии с учётом всего остального билета: тип решения в нём не повторяется, тема — только
- * если других нет (repeatsTopic), в открытые и соответствия не идут лёгкие, расчётных тестов не больше двух,
+ * Кандидаты на место билета НЦТ химии с учётом всего остального билета: тип решения в нём повторяется только
+ * если новых нет (repeatsType), тема — тоже (repeatsTopic), в открытые и соответствия не идут лёгкие, расчётных тестов не больше двух,
  * берутся только темы, выбранные при создании набора (scope). Сначала тот же тип, что стоял на месте, затем близкие,
  * затем прочие; внутри — той же сложности и реже бравшиеся. slots — все вопросы набора.
  */
 export function strictCandidates(
   pool: PoolQ[], slots: Slot[], slot: Slot, links: Map<string, Set<string>>, scope: Set<string> | null, cfg: NctConfig = CHEM_CONFIG,
-): { cands: PoolQ[]; repeatsTopic: boolean } {
+): { cands: PoolQ[]; repeatsTopic: boolean; repeatsType: boolean } {
   const used = new Set(slots.map((s) => s.questionId).filter((x): x is string => !!x));
   const rest = slots.filter((s) => s.ticketId === slot.ticketId && s.tqId !== slot.tqId && s.questionId);
   const others = rest.map((s) => s.questionId!);
@@ -366,13 +366,15 @@ export function strictCandidates(
   const noCalc = slot.type === 'test' && rest.filter((s) => s.type === 'test' && isCalcTest(s.nctType)).length >= MAX_CALC_TESTS;
   const fits = pool.filter((q) => q.type === slot.type && !!q.nct_type && !q.passage_id && !used.has(q.id)
     && (!scope || scope.has(q.topic_id)) && sectionOfPoolQ(q, cfg) !== null && allowedInKind(q)
-    && !families.has(familyOf(q.nct_type)) && !(noCalc && isCalcTest(q.nct_type)) && !clashes(q.id, others, links));
-  const fresh = fits.filter((q) => !topics.has(q.topic_id));
-  const list = fresh.length ? fresh : fits;
+    && !(noCalc && isCalcTest(q.nct_type)) && !clashes(q.id, others, links));
+  const newType = fits.filter((q) => !families.has(familyOf(q.nct_type)));
+  const byType = newType.length ? newType : fits;
+  const fresh = byType.filter((q) => !topics.has(q.topic_id));
+  const list = fresh.length ? fresh : byType;
   const near = new Set(slot.nctType ? cfg.related?.[slot.nctType] ?? [] : []);
   const rank = (q: PoolQ) => (q.nct_type === slot.nctType ? 0 : near.has(q.nct_type!) ? 1 : 2) * 10
     + (slot.nctDifficulty && q.nct_difficulty !== slot.nctDifficulty ? 1 : 0);
-  return { cands: rankFresh(list).sort((a, b) => rank(a) - rank(b)), repeatsTopic: !fresh.length && !!fits.length };
+  return { cands: rankFresh(list).sort((a, b) => rank(a) - rank(b)), repeatsTopic: !fresh.length && !!byType.length, repeatsType: !newType.length && !!fits.length };
 }
 
 // ---------- Убрать тему из набора ----------

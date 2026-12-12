@@ -16,7 +16,8 @@ const FAMILIES: Record<string, string[]> = {
   'смеси': ['MIX_ACID', 'MIX_SALT', 'MIX_METAL', 'ORG_MIX'],
   'массовая доля раствора': ['SOL_ADD', 'SOL_EVAP', 'SOL_DILUTE'],
   'скорость': ['RATE', 'RATE_CALC'],
-  'сумма коэффициентов': ['REDOX_SUM', 'NEUTR_SUM', 'IONEQ_SUM', 'REDOX_COEF', 'M_COEF'],
+  'сумма коэффициентов': ['REDOX_SUM', 'NEUTR_SUM', 'IONEQ_SUM', 'REDOX_COEF', 'M_COEF', 'EQCOEF'],
+  'молекулярная масса': ['MR', 'ORG_MR', 'MOLAR_PPT'],
   'частицы в атоме': ['EPN', 'ATOM_EP', 'ATOM_POS'],
   'неспаренные электроны': ['UNPAIRED', 'ATOM_UNPAIRED'],
   'внешний уровень': ['OUTER_E', 'ORBITALS'],
@@ -38,7 +39,7 @@ export function familyOf(code: string | null | undefined): string | null {
 /** Расчётные задачи в одно действие */
 const CALC_ONE_STEP = new Set([
   'CALC1', 'ORG_CALC', 'STOICH1', 'MOL', 'DENS', 'GASMASS', 'MASSFRAC_EL', 'MASSRATIO', 'NPART', 'SOL_ADD', 'SOL_DILUTE',
-  'SOL_EVAP', 'CRYST', 'RATE', 'RATE_CALC', 'VANTHOFF', 'MOLAR_PPT', 'DENS_CALC',
+  'SOL_EVAP', 'CRYST', 'RATE', 'RATE_CALC', 'VANTHOFF', 'MOLAR_PPT', 'DENS_CALC', 'MR', 'ORG_MR', 'MIXFRAC', 'DISS_DEG',
 ]);
 /** Расчётные задачи в несколько действий: в тесты не ставятся, только в открытые */
 const CALC_MULTI_STEP = new Set([

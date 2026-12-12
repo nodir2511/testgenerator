@@ -574,6 +574,24 @@ export const totalsOf = (t: ChapterTotals | undefined, type: 'test' | 'matching'
 /** Результат подбора: kinds = [тесты, соответствия, открытые], каждый — матрица [билет][позиция] -> вопрос */
 export interface PickedTickets { kinds: any[][][]; ticketCount: number }
 
+// Физика, тема «Расчёт по формулам»: задачи на подстановку в формулу, которую дальше проходят в своей теме.
+// Отмечена та тема — из «Расчёта по формулам» вопросы с этой меткой типа в билет не идут.
+const PHYS_CALC_TOPIC = 'd06134b7-4b16-472b-8768-9fd9476b0d55';
+const COVERED_FORMULAS: Array<{ tag: string; by: string[] }> = [
+  { tag: 'PHYS_KIN_UNIFORM', by: ['00000000-0000-0000-0002-000000000001', '00000000-0000-0000-0002-000000000002'] }, // v = S/t
+  { tag: 'PHYS_ROT', by: ['00000000-0000-0000-0002-000000000006'] }, // a = ω²R
+  { tag: 'PHYS_HOOKE', by: ['a113492f-77cb-4573-a316-c8bd94a87143', '41d52591-f608-4c9a-8b12-e30e9cb0b8a2'] }, // f = kx
+  { tag: 'PHYS_EL_Q', by: ['0f341323-e3e6-4b49-ba46-993852d9d4ec'] }, // Q = I²Rt
+];
+
+/** Убирает из пула формулы, темы которых отмечены. topicIds — отмеченные темы (по умолчанию темы самого пула). */
+export function dropCoveredFormulas<Q extends { topic_id?: string | null; nct_type?: string | null }>(pool: Q[], topicIds?: Iterable<string | null | undefined>): Q[] {
+  const selected = new Set(topicIds ?? pool.map((q) => q.topic_id));
+  const tags = new Set(COVERED_FORMULAS.filter((f) => f.by.some((id) => selected.has(id))).map((f) => f.tag));
+  if (!tags.size) return pool;
+  return pool.filter((q) => !(q.topic_id === PHYS_CALC_TOPIC && q.nct_type && tags.has(q.nct_type)));
+}
+
 /**
  * Подбор вопросов без снимков. Пул может быть «лёгким» (только поля для подбора: id, type, topic_id,
  * chapter_id, num, seq, created_at, linked_ids, chapter/topic.order_index); полные вопросы догружаются

@@ -25,6 +25,13 @@ describe('замена в билете химии по строгим прави
     expect(got.repeatsTopic).toBe(true);
   });
 
+  it('новых типов не осталось — предлагаются повторы, и об этом сказано', () => {
+    const got = run([q('again', 'G', 'EQ'), q('topic', 'B', 'EQ')]);
+    expect(ids(got.cands)).toEqual(['again']);
+    expect(got.repeatsType).toBe(true);
+    expect(run([q('new', 'E', 'BOND'), q('again', 'G', 'EQ')]).repeatsType).toBe(false);
+  });
+
   it('только темы набора', () => {
     expect(ids(run([q('in', 'E', 'BOND'), q('out', 'F', 'RTYPE')], slots[0], new Set(['A', 'E'])).cands)).toEqual(['in']);
   });

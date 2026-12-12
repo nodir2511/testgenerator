@@ -17,7 +17,7 @@ type Kind = 'test' | 'matching' | 'open';
  */
 export interface NctConfig {
   key: string;
-  /** строгие правила химии (nctRules): тип решения не повторяется, темы — только если других нет, открытые без лёгких, расчётных тестов не больше двух, уровни равномерно */
+  /** строгие правила химии (nctRules): тип решения не повторяется (кроме случая, когда разных не хватает на весь билет), темы — только если других нет, открытые без лёгких, расчётных тестов не больше двух, уровни равномерно */
   strict?: boolean;
   /** разделы по порядку блоков в билете; share — доля баллов, % */
   sections: Array<{ key: string; name: string; share: number }>;
@@ -618,8 +618,10 @@ export function pickNct(pool: any[], ticketCount: number, rnd: Rnd = Math.random
 /**
  * Подбор по строгим правилам (химия). Места берутся из плана разделов; на каждое — метка типа, приёма которой в билете
  * ещё не было, и по одному заданию этой метки на вариант. Порядок уступок, когда в разделе выбрать нечего: задание
- * из другого раздела (тем же видом) → уровень сверх равной доли → повтор темы → задание без метки. Приём решения,
- * запрет лёгких в открытых и соответствиях и предел расчётных тестов не уступаются никогда.
+ * из другого раздела (тем же видом) → уровень сверх равной доли → повтор темы → задание без метки → повтор приёма решения (только когда новых не осталось:
+ * самый редкий в билете, по возможности с другой темой). Запрет лёгких в открытых и соответствиях и предел расчётных
+ * тестов не уступаются никогда. Если и так ни одной метки не хватает на все варианты (первые темы), варианты получают
+ * на этом месте задания разных меток.
  */
 function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number, rnd: Rnd, difficulty: NctDifficultyShares | null, cfg: NctConfig, notes: string[]): NctPicked {
   const kindName: Record<Kind, string> = { test: 'тест', matching: 'соответствие', open: 'открытый' };
@@ -630,7 +632,12 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
   const levelCap = levels.size > 1 ? Math.ceil(places / levels.size) + 1 : places;
 
   const used = new Set<string>();
-  const families = new Set<string>();
+  /** сколько мест билета уже занял приём решения */
+  const families = new Map<string, number>();
+  /** «приём|тема» в каждом варианте — повтор приёма идёт с другой темой */
+  const familyTopics = Array.from({ length: T }, () => new Set<string>());
+  /** приёмы, уже стоящие в каждом варианте */
+  const familyUse = Array.from({ length: T }, () => new Set<string>());
   const topicUse = Array.from({ length: T }, () => new Map<string, number>());
   const levelUse = Array.from({ length: T }, () => new Map<number, number>());
   const inTicket = Array.from({ length: T }, () => new Set<string>());
@@ -641,15 +648,33 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
   }
   const clashes = (q: any, t: number) => (links.get(q.id) ?? []).some((id) => inTicket[t].has(id));
   let calcTests = 0;
-  let near = 0, moved = 0, repeatedTopic = 0, untyped = 0, missDiff = 0, nctPoints = 0;
+  let near = 0, moved = 0, repeatedTopic = 0, untyped = 0, repeatedType = 0, mixedPlaces = 0, missDiff = 0, nctPoints = 0;
 
-  type Tier = { own: boolean; maxTopic: number; cap: boolean; typed: boolean };
+  /** uses — сколько раз приём уже мог занять место билета (0 — только новый); sameTopic — повтор приёма с той же темой */
+  type Tier = { own: boolean; maxTopic: number; cap: boolean; typed: boolean; uses: number; sameTopic: boolean; mixed?: boolean };
   const tiers: Tier[] = [];
   for (const typed of [true, false]) {
     for (const maxTopic of [1, 2, 99]) {
-      for (const cap of [true, false]) for (const own of [true, false]) tiers.push({ own, maxTopic, cap, typed });
+      for (const cap of [true, false]) for (const own of [true, false]) tiers.push({ own, maxTopic, cap, typed, uses: 0, sameTopic: true });
     }
   }
+
+  /** Крайний случай: новых приёмов не осталось — повторяем самый редкий в билете, сначала с другой темой */
+  const repeatTiers = (): Tier[] => {
+    const out: Tier[] = [];
+    const counts = [...new Set(families.values())].sort((a, b) => a - b);
+    for (const sameTopic of [false, true]) {
+      for (const uses of counts) {
+        for (const maxTopic of [1, 2, 99]) {
+          for (const cap of [true, false]) for (const own of [true, false]) out.push({ own, maxTopic, cap, typed: true, uses, sameTopic });
+        }
+      }
+    }
+    return out;
+  };
+
+  /** Самый последний шаг: ни одной метки не хватает на все варианты — каждому варианту своё задание любой метки */
+  const mixedTiers: Tier[] = [true, false].map((own) => ({ own, maxTopic: 99, cap: false, typed: false, uses: 0, sameTopic: true, mixed: true }));
 
   const level = (q: any) => Number(q.chapter?.order_index);
   const shuffled = <X,>(list: X[]): X[] => {
@@ -670,9 +695,11 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
         const topic = topicUse[t].get(q.topic_id) ?? 0;
         const lv = levelUse[t].get(level(q)) ?? 0;
         if (topic >= tier.maxTopic || (tier.cap && lv >= levelCap) || clashes(q, t)) continue;
+        if (!tier.sameTopic && familyTopics[t].has(`${familyOf(q.nct_type)}|${q.topic_id}`)) continue;
         // тема → сложность (неоценённые — после оценённых) → сборник НЦТ → наименее занятый уровень
         const d = diff === null ? 0 : q.nct_difficulty ? Math.abs(q.nct_difficulty - diff) : 3;
-        const score = topic * 10000 + d * 100 + (Boolean(q.isNct) === wantNct ? 0 : 20) + lv;
+        const seen = tier.mixed && familyUse[t].has(familyOf(q.nct_type)!) ? 1000000 : 0;
+        const score = seen + topic * 10000 + d * 100 + (Boolean(q.isNct) === wantNct ? 0 : 20) + lv;
         if (score < bestScore) { bestScore = score; best = q; }
       }
       if (!best) return null;
@@ -686,12 +713,12 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
     const free = shuffled(pool.filter((q) => q.type === kind && !used.has(q.id) && allowedInKind(q)
       && !(kind === 'test' && calcTests >= MAX_CALC_TESTS && isCalcTest(q.nct_type))));
     const weights = typeWeights(section, kind, cfg);
-    for (const tier of tiers) {
+    for (const tier of [...tiers, ...repeatTiers(), ...mixedTiers]) {
       const byCode = new Map<string, any[]>();
       for (const q of free) {
         if (tier.own && sectionOf.get(q.id) !== section) continue;
-        if (tier.typed ? !q.nct_type || families.has(familyOf(q.nct_type)!) : !!q.nct_type) continue;
-        const code = q.nct_type ?? '';
+        if (!tier.mixed && (tier.typed ? !q.nct_type || (families.get(familyOf(q.nct_type)!) ?? 0) > tier.uses : !!q.nct_type)) continue;
+        const code = tier.mixed ? '' : q.nct_type ?? '';
         if (!byCode.has(code)) byCode.set(code, []);
         byCode.get(code)!.push(q);
       }
@@ -716,7 +743,9 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
             if (!tier.own) moved++;
             if (related.has(codes[i])) near++;
             if (col.some((q, t) => topicUse[t].has(q.topic_id))) repeatedTopic++;
-            if (!tier.typed) untyped++;
+            if (tier.mixed) mixedPlaces++;
+            else if (!tier.typed) untyped++;
+            if (tier.uses) repeatedType++;
             return col;
           }
           codes = codes.filter((_, j) => j !== i);
@@ -748,9 +777,14 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
         topicUse[t].set(q.topic_id, (topicUse[t].get(q.topic_id) ?? 0) + 1);
         levelUse[t].set(level(q), (levelUse[t].get(level(q)) ?? 0) + 1);
       });
-      const fam = familyOf(col[0].nct_type);
-      if (fam) families.add(fam);
-      if (kind === 'test' && isCalcTest(col[0].nct_type)) calcTests++;
+      col.forEach((q, t) => {
+        const fam = familyOf(q.nct_type);
+        if (!fam) return;
+        familyUse[t].add(fam);
+        familyTopics[t].add(`${fam}|${q.topic_id}`);
+      });
+      for (const fam of new Set(col.map((q) => familyOf(q.nct_type)))) if (fam) families.set(fam, (families.get(fam) ?? 0) + 1);
+      if (kind === 'test' && col.some((q) => isCalcTest(q.nct_type))) calcTests++;
       if (diff !== null && col.some((q) => q.nct_difficulty && q.nct_difficulty !== diff)) missDiff++;
       if (col[0].isNct) nctPoints += cfg.pointsPer[kind];
       result[kind].push({ section: sectionOf.get(col[0].id)!, col });
@@ -770,6 +804,8 @@ function pickStrict(pool: any[], plan: NctPlan, present: NctSection[], T: number
   if (near) notes.push(`Нужного типа задания не нашлось для ${near} мест — взяты близкие типы (например, вывод формулы из неорганики вместо органики)`);
   if (moved) notes.push(`${moved} мест заняты заданиями из других разделов: в разделе не было нужного типа, которого ещё нет в билете`);
   if (repeatedTopic) notes.push(`Тем не хватило: ${repeatedTopic} заданий повторяют тему`);
+  if (repeatedType) notes.push(`Разных типов не хватило: в ${repeatedType} местах повторяется тип решения`);
+  if (mixedPlaces) notes.push(`На все варианты разных типов не набралось: в ${mixedPlaces} местах у вариантов задания разных типов`);
   if (untyped) notes.push(`Для ${untyped} мест взяты задания без метки типа — проверьте, не повторяют ли они приём решения`);
   if (missDiff) notes.push(`Нужной сложности не хватило для ${missDiff} заданий — взята ближайшая`);
   if (nctPoints < cfg.quotaPoints) notes.push(`Из сборника НЦТ набрано ${nctPoints} баллов из ${cfg.quotaPoints} (в выбранных темах мало таких вопросов)`);

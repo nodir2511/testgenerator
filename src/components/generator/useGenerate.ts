@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { notifyError, notifyInfo } from '../../lib/errors';
 import { examProfileFor } from '../../../supabase/functions/_shared/examProfiles';
 import { pickNct, NCT_DEFAULT_DIFFICULTY, type NctConfig, type NctDifficultyShares } from '../../../supabase/functions/_shared/nct';
-import { fitSettings, pickTickets, pickParallel, snapshotTickets, chapterTotalsFromCounts, poolStats as calcPoolStats, checkSettings } from '../../../supabase/functions/_shared/ticketing';
+import { fitSettings, pickTickets, pickParallel, snapshotTickets, chapterTotalsFromCounts, poolStats as calcPoolStats, checkSettings, dropCoveredFormulas } from '../../../supabase/functions/_shared/ticketing';
 import { loadLightPool, hydrateTickets } from '../../../supabase/functions/_shared/pool';
 import type { Subject, Chapter, Topic } from '../../types/database';
 import { exportTicketsToDocx, exportSingleTicketDocx, buildTicketsFile } from '../../lib/exportLazy';
@@ -113,10 +113,12 @@ export function useGenerate(deps: GenerateDeps) {
 
       // 1. Лёгкий пул (только поля для подбора) и счётчики предмета — одновременно.
       // Счётчики берутся из кэша страницы, если им меньше минуты. Полные вопросы догружаются ниже, только выбранные.
-      const [allQuestionsRaw, countRows] = await Promise.all([
+      const [fullPool, countRows] = await Promise.all([
         loadLightPool(supabase, { subjectId, chapterIds: effChapterIds, topicIds: effTopicIds }),
         queryClient.fetchQuery({ queryKey: ['question_counts', subjectId], queryFn: () => fetchQuestionCounts(subjectId), staleTime: 60_000 }),
       ]);
+
+      const allQuestionsRaw = dropCoveredFormulas(fullPool);
 
       setGenProgress({ percent: 45, stage: 'Подбор вопросов...' });
 

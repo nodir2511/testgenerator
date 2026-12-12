@@ -131,7 +131,9 @@ describe('режим НЦТ', () => {
   });
 
   it('метки: типы не повторяются в билете, во всех вариантах тип обычно один, есть задания из сборника НЦТ', () => {
-    const types = ['MOL', 'RTYPE', 'MIX', 'VAL', 'EQ', 'MASSRATIO', 'RATE', 'DENS', 'GASMASS', 'OXCLASS', 'NPART', 'SO', 'BOND', 'LATTICE', 'CONFIG', 'PERIODIC', 'UNPAIRED', 'ELECTROLYTE', 'IONEQ', 'HYDRO_TYPE', 'HYDRO_MEDIUM', 'DISS', 'PH_ROW', 'IONEX'];
+    const types = ['MOL', 'RTYPE', 'MIX', 'VAL', 'EQ', 'MASSRATIO', 'RATE', 'DENS', 'GASMASS', 'OXCLASS', 'NPART', 'SO', 'BOND', 'LATTICE', 'CONFIG', 'PERIODIC', 'UNPAIRED', 'ELECTROLYTE', 'IONEQ', 'HYDRO_TYPE', 'HYDRO_MEDIUM', 'DISS', 'PH_ROW', 'IONEX',
+      // разных приёмов должно хватать на все 27 мест: иначе тип повторяется (tests/nctStrictRepeat.test.ts)
+      'SALT_FORM', 'SCHEME_X', 'FERT', 'EL_IDENT', 'QUAL', 'ACTIVITY', 'OBTAIN', 'APPLIED', 'ANALOG', 'AMPHO'];
     const p = pool(all49, { test: 24, matching: 6, open: 12 });
     p.forEach((q, i) => { q.nct_type = types[Math.floor(i / 6) % types.length]; q.isNct = i % 5 === 0; });
     const picked = pickNct(p, 2, rng(11));

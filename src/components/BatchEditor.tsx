@@ -8,6 +8,7 @@ import { notifyError, notifyInfo } from '../lib/errors';
 import { useAuth } from '../hooks/useAuth';
 import { supabase } from '../lib/supabase';
 import { fetchBatchSlots, fetchFullQuestions, fetchNctSourceIds, fetchSubjectPool, fetchTopicInfos, fetchTopicPool, saveBatchChanges, type BatchSlots, type TopicInfo } from '../lib/batchEdit';
+import { dropCoveredFormulas } from '../../supabase/functions/_shared/ticketing';
 import {
   applyToSlots, blockCandidates, blocksWithoutLinkClash, blockSlots, blockSwapChanges, buildLinks, buildRowChanges, candidatesFor, isEmptySnapshot, isPermutedBatch, mirrorChanges, mirrorPlan,
   nctCandidatesFor, nctTieredCandidates, otherTypeCandidates, strictCandidates, otherTypeOptions, paramsAfterEdit, sameTypeElsewhere, planNctTopicRemoval, planTopicRemoval, scopeTopicIds, sectionOfPoolQ, topicCounts, twinSlots, TYPE_LABEL, usedPassageIds, withoutTwins,
@@ -182,7 +183,7 @@ type Ed = ReturnType<typeof useBatchEdit>;
 const RemoveTopicModal: React.FC<{ batch: EditBatch; ed: Ed; topicId: string; onClose: () => void }> = ({ batch, ed, topicId, onClose }) => {
   const data = ed.data!;
   const otherTopics = useMemo(() => [...new Set(data.slots.map((s) => s.topicId).filter((t): t is string => !!t && t !== topicId))], [data, topicId]);
-  const poolQ = useQuery({ queryKey: ['swap_pool', batch.subject_id, otherTopics.join(',')], queryFn: () => fetchTopicPool(batch.subject_id, otherTopics), staleTime: 60_000 });
+  const poolQ = useQuery({ queryKey: ['swap_pool', batch.subject_id, otherTopics.join(',')], queryFn: () => fetchTopicPool(batch.subject_id, otherTopics).then((p) => dropCoveredFormulas(p, otherTopics)), staleTime: 60_000 });
   const [busy, setBusy] = useState(false);
   const order = useMemo(() => ed.topics.map((t) => t.id), [ed.topics]);
   // Билет по формату НЦТ: замены подбираются по месту (раздел, вид, тип задания, источник)
@@ -494,7 +495,11 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
   // «Переставленные варианты»: то же задание стоит в вариантах той же чётности — заменяется и там
   const twins = useMemo(() => (isPermutedBatch(batch.generation_params) ? twinSlots(data.slots, slot) : []), [batch.generation_params, data, slot]);
 
+  // формулы, темы которых есть в наборе, из «Расчёта по формулам» на замену не предлагаются
+  const batchTopics = useMemo(() => [...new Set(data.slots.map((s) => s.topicId))].sort(), [data]);
+  const dropCovered = useCallback((p: PoolQ[]) => dropCoveredFormulas(p, batchTopics), [batchTopics]);
   const poolQ = useQuery({
+    select: dropCovered,
     queryKey: nctMode ? ['swap_pool_nct', batch.subject_id, wholeSubject ? 'all' : poolTopics.join(',')] : ['swap_pool', batch.subject_id, topicId],
     queryFn: () => (nctMode && wholeSubject ? fetchSubjectPool(batch.subject_id) : fetchTopicPool(batch.subject_id, nctMode ? poolTopics : [topicId!])),
     enabled: nctMode ? poolTopics.length > 0 && !!sourcesQ.data : !!topicId,
@@ -502,7 +507,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
   });
   // Билет НЦТ: если вопросов того же типа не осталось (тип редкий, а вариантов много), показываем другие вопросы того же раздела и вида
   const scopeSet = useMemo(() => (ed.scopeTopics.length < ed.topics.length ? new Set(ed.scopeTopics.map((t) => t.id)) : null), [ed.scopeTopics, ed.topics]);
-  const { cands: allCands, relaxed, total, bothSources, tier, typeOptions, repeatsTopic } = useMemo((): { cands: PoolQ[]; relaxed: boolean; total: number; bothSources: boolean; tier: NctTier | null; typeOptions: Array<{ type: string; count: number }>; repeatsTopic?: boolean } => {
+  const { cands: allCands, relaxed, total, bothSources, tier, typeOptions, repeatsTopic, repeatsType } = useMemo((): { cands: PoolQ[]; relaxed: boolean; total: number; bothSources: boolean; tier: NctTier | null; typeOptions: Array<{ type: string; count: number }>; repeatsTopic?: boolean; repeatsType?: boolean } => {
     if (!poolQ.data) return { cands: [], relaxed: false, total: 0, bothSources: false, tier: null, typeOptions: [] };
     const used = new Set(data.slots.map((s) => s.questionId).filter((x): x is string => !!x));
     // остальные вопросы этого варианта и его двойников (замена встанет во все)
@@ -526,7 +531,7 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
         for (const q of fit) counts.set(q.nct_type!, (counts.get(q.nct_type!) ?? 0) + 1);
         const typeOptions = otherType ? [...counts].map(([type, count]) => ({ type, count })) : [];
         const shown = otherType ? fit.filter((q) => q.nct_type === pickType) : fit;
-        return { cands: shown, relaxed: false, total: shown.length, bothSources, tier: null, typeOptions, repeatsTopic: got.repeatsTopic };
+        return { cands: shown, relaxed: false, total: shown.length, bothSources, tier: null, typeOptions, repeatsTopic: got.repeatsTopic, repeatsType: got.repeatsType };
       }
       const info = { section, nctType: slot.nctType ?? null, difficulty: slot.nctDifficulty ?? null, isNct: !!slot.sourceId && src.has(slot.sourceId) };
       const types = new Set(ticketSlots.map((s) => s.nctType).filter((x): x is string => !!x));
@@ -671,7 +676,8 @@ const ReplaceModal: React.FC<{ batch: EditBatch; ed: Ed; slot: Slot; onClose: ()
         <p className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">{nctMode ? `Нет свободных вопросов вида «${typeName}» такого типа.${bothSources && !anySource ? ' Попробуйте «Любой источник».' : ''}` : `В этой теме нет свободных вопросов вида «${typeName}». Выберите другую тему.`}</p>
       ) : (
         <ul className="space-y-2">
-          {repeatsTopic && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Свободных тем не осталось — у этих вопросов тема повторяется, тип решения всё равно новый.</li>}
+          {repeatsTopic && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Свободных тем не осталось — у этих вопросов тема повторяется{repeatsType ? '' : ', тип решения всё равно новый'}.</li>}
+          {repeatsType && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Новых типов решения не осталось — у этих вопросов тип повторяется.</li>}
           {relaxed && <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">Вопросов типа «{nctTypeName(slot.nctType)}» больше не осталось — показаны другие свободные вопросы того же раздела и вида.</li>}
           {tier && tier !== 'same' && (
             <li className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 list-none">

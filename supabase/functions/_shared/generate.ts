@@ -286,7 +286,8 @@ export async function generateAndSend(opts: {
   async function run() {
 
   // Лёгкий пул и счётчики предмета читаются одновременно
-  const [pool, counts] = await Promise.all([loadPool(sb, sel), loadQuestionCounts(sb, sel.subjectId)]);
+  const [fullPool, counts] = await Promise.all([loadPool(sb, sel), loadQuestionCounts(sb, sel.subjectId)]);
+  const pool = T.dropCoveredFormulas(fullPool as any[]);
   const stats = T.poolStats(pool);
   // Тексты (английский): если состав не задан явно, а тексты в пуле есть и тестов хватает на блоки (8 вопросов) —
   // в билет идёт по одному тексту для чтения и с пропусками
